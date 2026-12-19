@@ -1,0 +1,135 @@
+using System.Security.Claims;
+using Azmcp.Server.Authentication;
+using Azmcp.Server.Hosting;
+using Azmcp.Server.Models;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+using Xunit;
+
+namespace Azmcp.Server.Tests;
+
+public sealed class AuthenticationTests()
+{
+    internal const string Tenant = "11111111-1111-1111-1111-111111111111";
+    internal const string Client = "22222222-2222-2222-2222-222222222222";
+
+    [Fact]
+    public void HttpFailsClosedWithoutIdentityConfiguration() =>
+        Assert.Throws<ToolInputException>(() => EntraSettings.Load(Configuration(), Cloud()));
+
+    [Theory]
+    [InlineData(null, "https://login.microsoftonline.com/")]
+    [InlineData("AzurePublic", "https://login.microsoftonline.com/")]
+    [InlineData("AzureChina", "https://login.chinacloudapi.cn/")]
+    public void CloudSelectsTheEntraAuthority(string? name, string authority)
+    {
+        var configuration = Configuration(new() { ["AzureAuth:Cloud"] = name });
+        Assert.Equal(authority, AzureCloudSettings.Load(configuration).AuthorityHost.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("AzureChnia")]
+    public void UnknownCloudFailsClosed(string name) =>
+        Assert.Throws<ToolInputException>(() =>
+            AzureCloudSettings.Load(Configuration(new() { ["AzureAuth:Cloud"] = name })));
+
+    [Fact]
+    public void OboRequiresClientCredentials()
+    {
+        var configuration = Configuration(new()
+        {
+            ["Entra:TenantId"] = Tenant,
+            ["Entra:ClientId"] = Client,
+            ["Mcp:Resource"] = "http://localhost:5000/mcp"
+        });
+
+        Assert.Throws<ToolInputException>(() => EntraSettings.Load(configuration, Cloud()));
+    }
+
+    [Theory]
+    [InlineData("http://example.com/mcp")]
+    [InlineData("https://example.com/mcp?token=example")]
+    [InlineData("https://example.com/another-path")]
+    public void MetadataRejectsUnsafeResourceIdentifiers(string resource)
+    {
+        var configuration = Configuration(new()
+        {
+            ["Entra:TenantId"] = Tenant,
+            ["Entra:ClientId"] = Client,
+            ["AzureAuth:Strategy"] = "HostingEnvironmentIdentity",
+            ["Mcp:Resource"] = resource
+        });
+
+        Assert.Throws<ToolInputException>(() => EntraSettings.Load(configuration, Cloud()));
+    }
+
+    [Theory]
+    [InlineData("scp", "Mcp.Tools.ReadWrite", true)]
+    [InlineData("scp", "unrelated Mcp.Tools.ReadWrite", true)]
+    [InlineData("scp", "Mcp.Tools.ReadWrite.Fake", false)]
+    [InlineData("roles", "Mcp.Tools.ReadWrite.All", true)]
+    [InlineData("roles", "Reader", false)]
+    public void AuthorizationRequiresExactScopeOrRole(string type, string value, bool allowed) =>
+        Assert.Equal(allowed, EntraSettings.HasToolPermission(Principal(new Claim(type, value))));
+
+    [Fact]
+    public void OboRejectsCrossTenantAndApplicationOnlyCallers()
+    {
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            OnBehalfOfTokenCredentialProvider.ValidateCaller(
+                Principal(new("tid", Tenant), new("roles", EntraSettings.RequiredRole)), Tenant));
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            OnBehalfOfTokenCredentialProvider.ValidateCaller(
+                Principal(new("tid", Tenant), new("scp", EntraSettings.RequiredScope), new("idtyp", "app")), Tenant));
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            OnBehalfOfTokenCredentialProvider.ValidateCaller(
+                Principal(new("tid", Client), new("scp", EntraSettings.RequiredScope)), Tenant));
+
+        OnBehalfOfTokenCredentialProvider.ValidateCaller(
+            Principal(new("tid", Tenant), new("scp", EntraSettings.RequiredScope)), Tenant);
+    }
+
+    [Fact]
+    public async Task OboReadsTheAuthenticatedTokenForEachInvocation()
+    {
+        var principal = Principal(new("tid", Tenant), new("scp", EntraSettings.RequiredScope));
+        var context = new DefaultHttpContext { User = principal };
+        var properties = new AuthenticationProperties();
+        properties.StoreTokens([new AuthenticationToken { Name = "access_token", Value = "fake-user-assertion" }]);
+        var authentication = Substitute.For<IAuthenticationService>();
+        authentication.AuthenticateAsync(context, Arg.Any<string?>()).Returns(
+            AuthenticateResult.Success(new AuthenticationTicket(principal, properties, "test")));
+        using var services = new ServiceCollection().AddSingleton(authentication).BuildServiceProvider();
+        context.RequestServices = services;
+        var provider = new OnBehalfOfTokenCredentialProvider(
+            new HttpContextAccessor { HttpContext = context },
+            new(Tenant, Client, "fake-test-client-secret", new Uri("http://localhost/mcp"), true, Cloud()));
+
+        var first = await provider.GetCredentialAsync(TestContext.Current.CancellationToken);
+        var second = await provider.GetCredentialAsync(TestContext.Current.CancellationToken);
+
+        Assert.NotSame(first, second);
+        await authentication.Received(2).AuthenticateAsync(context, Arg.Any<string?>());
+    }
+
+    [Theory]
+    [InlineData("--transport", "invalid")]
+    [InlineData("--transport")]
+    [InlineData("--unknown", "value")]
+    [InlineData("--transport", "http", "--urls", "http://0.0.0.0:5000")]
+    [InlineData("--transport", "http", "--transport", "stdio")]
+    public void StartupRejectsInvalidOrUnsafeOptions(params string[] args) =>
+        Assert.Throws<ToolInputException>(() => ServerOptions.Parse(args));
+
+    private static ClaimsPrincipal Principal(params Claim[] claims) =>
+        new(new ClaimsIdentity(claims, "test"));
+
+    private static IConfiguration Configuration(Dictionary<string, string?>? values = null) =>
+        new ConfigurationBuilder().AddInMemoryCollection(values ?? []).Build();
+
+    private static AzureCloudSettings Cloud() => AzureCloudSettings.Load(Configuration());
+}

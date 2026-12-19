@@ -1,0 +1,13 @@
+{
+  "servers": {
+    "azmcp-demo": {
+      "type": "stdio",
+      "command": "dotnet",
+      "args": [
+        "${workspaceFolder}\\src\\Azmcp.Server\\bin\\Debug\\net10.0\\azmcp-demo.dll",
+        "--transport",
+        "stdio"
+      ]
+    }
+  }
+}

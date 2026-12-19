@@ -1,0 +1,9 @@
+**/bin/
+**/obj/
+.work/
+*.local.json
+.env
+TestResults/
+!.vscode/
+.vscode/*
+!.vscode/mcp.json

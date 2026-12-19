@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src\Azmcp.Server\Azmcp.Server.csproj" />
+  <Project Path="tests\Azmcp.Server.Tests\Azmcp.Server.Tests.csproj" />
+</Solution>
