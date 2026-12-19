@@ -1,4 +1,4 @@
-# Standalone Azure MCP demo
+# Standalone Azure MCP server
 
 A small, independently buildable Azure MCP server based on the hosting and dependency-injection
 design of [Template.Mcp.Server](https://github.com/microsoft/mcp/tree/main/servers/Template.Mcp.Server).
@@ -29,8 +29,24 @@ publishing options, see the [development guide](docs/development.md).
 Alternatively, run **Build Windows executable** in GitHub Actions and download the
 `azmcp-windows-x64` artifact from the completed run. Extract its contents into
 `<workspace>\.work\publish`, then copy its `mcp.json` to `<workspace>\.vscode\mcp.json`.
-If that file already exists, merge the `azmcp-demo` server entry instead of overwriting it.
+If that file already exists, merge the `azmcp-resource-quarantine` server entry instead of overwriting it.
 Keep `appsettings.json` beside the executable.
+
+### Install for another MCP client
+
+The Windows artifact includes `install.ps1`. Extract it and run:
+
+```powershell
+.\install.ps1 -Destination "$env:LOCALAPPDATA\azmcp-resource-quarantine"
+```
+
+The destination must not already exist. The script copies the published files there and
+generates `mcp.example.json` with the installed executable's absolute path. It does not modify
+any MCP client configuration. Adapt the example to your agent's configuration format and
+configure the Azure cloud and credentials as needed. For a local build, run
+`.\scripts\install.ps1 -Destination <new-directory>` from the repository root; it uses
+`.\.work\publish` by default. Use `-Source <publish-directory>` to choose another build.
+Stop any running server before installing a newer version to a different directory.
 
 ### Local stdio
 
@@ -84,3 +100,5 @@ and location:
 
 This creates a real Azure resource group. For permissions, existing-group behavior, read-only
 mode, deployment boundaries, and live testing, see the [development guide](docs/development.md).
+To test discovery and optional invocation in VS Code, see the
+[GitHub Copilot testing guide](docs/copilot-testing.md).

@@ -97,7 +97,7 @@ operations; `AzureAuth__Strategy` does not switch stdio to OBO.
    ```json
    {
      "servers": {
-       "azmcp-demo": {
+       "azmcp-resource-quarantine": {
          "type": "stdio",
          "command": "${workspaceFolder}\\.work\\publish\\azmcp-quar.exe",
          "args": [
