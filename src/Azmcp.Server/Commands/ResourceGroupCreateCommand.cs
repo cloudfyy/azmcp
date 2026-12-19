@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Schema;
 using Azmcp.Server.Hosting;
@@ -37,6 +38,9 @@ public sealed class ResourceGroupCreateCommand(
         CallToolRequestParams? request,
         CancellationToken cancellationToken)
     {
+        var operationId = Guid.NewGuid().ToString("N");
+        var started = Stopwatch.GetTimestamp();
+        logger.LogInformation("Tool {ToolName} started. OperationId={OperationId}", ToolName, operationId);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -53,6 +57,9 @@ public sealed class ResourceGroupCreateCommand(
             var arguments = ResourceGroupCreateOptions.Parse(request.Arguments);
             var result = await service.CreateAsync(arguments, cancellationToken);
             var content = JsonSerializer.SerializeToElement(result, AzmcpJsonContext.Default.ResourceGroupCreateResult);
+            logger.LogInformation(
+                "Tool {ToolName} succeeded. OperationId={OperationId} DurationMs={DurationMs} Created={Created}",
+                ToolName, operationId, Stopwatch.GetElapsedTime(started).TotalMilliseconds, result.Created);
             return new CallToolResult
             {
                 Content = [new TextContentBlock { Text = content.GetRawText() }],
@@ -62,12 +69,24 @@ public sealed class ResourceGroupCreateCommand(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            logger.LogInformation(
+                "Tool {ToolName} cancelled. OperationId={OperationId} DurationMs={DurationMs}",
+                ToolName, operationId, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             throw;
         }
         catch (Exception exception)
         {
-            logger.LogError("Resource group tool failed ({ExceptionType}).", exception.GetType().Name);
-            return HandleException(exception);
+            var error = MapException(exception);
+            var level = error.Status < 500 ? LogLevel.Warning : LogLevel.Error;
+            logger.Log(level,
+                "Tool {ToolName} failed. OperationId={OperationId} DurationMs={DurationMs} Status={Status} AzureStatus={AzureStatus} ExceptionType={ExceptionType}",
+                ToolName, operationId, Stopwatch.GetElapsedTime(started).TotalMilliseconds, error.Status,
+                (exception as RequestFailedException)?.Status, exception.GetType().Name);
+            return new CallToolResult
+            {
+                Content = [new TextContentBlock { Text = JsonSerializer.Serialize(error, AzmcpJsonContext.Default.ToolErrorResult) }],
+                IsError = true
+            };
         }
     }
 
@@ -122,9 +141,8 @@ public sealed class ResourceGroupCreateCommand(
             AzmcpJsonContext.Default.JsonNode)
     };
 
-    private static CallToolResult HandleException(Exception exception)
-    {
-        var error = exception switch
+    private static ToolErrorResult MapException(Exception exception) =>
+        exception switch
         {
             ToolInputException input => new ToolErrorResult(input.Status, input.Message),
             UnauthorizedAccessException => new(403, "OBO requires an authenticated delegated user in the configured tenant."),
@@ -139,10 +157,4 @@ public sealed class ResourceGroupCreateCommand(
             RequestFailedException => new(502, "Azure could not complete the request. Check service availability and retry."),
             _ => new(500, "Resource group creation failed. Check the server logs and Azure permissions.")
         };
-        return new CallToolResult
-        {
-            Content = [new TextContentBlock { Text = JsonSerializer.Serialize(error, AzmcpJsonContext.Default.ToolErrorResult) }],
-            IsError = true
-        };
-    }
 }

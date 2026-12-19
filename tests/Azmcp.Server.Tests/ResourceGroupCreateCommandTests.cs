@@ -5,6 +5,7 @@ using Azmcp.Server.Models;
 using Azmcp.Server.Services;
 using Azure;
 using Azure.Identity;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Protocol;
 using NSubstitute;
@@ -121,6 +122,82 @@ public sealed class ResourceGroupCreateCommandTests()
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             CreateCommand().ExecuteAsync(Request(), cancellation.Token));
+    }
+
+    [Fact]
+    public async Task SuccessfulInvocationLogsCorrelatedOutcomeWithoutArguments()
+    {
+        var logger = new RecordingLogger();
+        _service.CreateAsync(Arg.Any<ResourceGroupCreateOptions>(), Arg.Any<CancellationToken>())
+            .Returns(new ResourceGroupCreateResult("/subscriptions/test/resourceGroups/demo", "demo", "eastus", true));
+        var command = new ResourceGroupCreateCommand(_service, new("stdio", null, false), logger);
+
+        await command.ExecuteAsync(Request(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, logger.Entries.Count);
+        var start = logger.Entries[0];
+        var end = logger.Entries[1];
+        Assert.Equal(LogLevel.Information, end.Level);
+        Assert.Equal(start.Fields["OperationId"], end.Fields["OperationId"]);
+        Assert.True(Guid.TryParseExact(Assert.IsType<string>(end.Fields["OperationId"]), "N", out _));
+        Assert.Equal(ResourceGroupCreateCommand.ToolName, end.Fields["ToolName"]);
+        Assert.Equal(true, end.Fields["Created"]);
+        Assert.True(Assert.IsType<double>(end.Fields["DurationMs"]) >= 0);
+        Assert.DoesNotContain("11111111", string.Join(" ", logger.Entries.Select(entry => entry.Message)));
+    }
+
+    [Theory]
+    [InlineData(403, 403, LogLevel.Warning)]
+    [InlineData(429, 429, LogLevel.Warning)]
+    [InlineData(500, 502, LogLevel.Error)]
+    public async Task FailureLogsSafeStatusAndCorrelation(int azureStatus, int status, LogLevel level)
+    {
+        const string sensitive = "secret-backend-response";
+        var logger = new RecordingLogger();
+        _service.CreateAsync(Arg.Any<ResourceGroupCreateOptions>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new RequestFailedException(azureStatus, sensitive));
+        var command = new ResourceGroupCreateCommand(_service, new("stdio", null, false), logger);
+
+        var result = await command.ExecuteAsync(Request(), TestContext.Current.CancellationToken);
+
+        Assert.True(result.IsError);
+        var failure = Assert.Single(logger.Entries, entry => entry.Level == level);
+        Assert.Equal(logger.Entries[0].Fields["OperationId"], failure.Fields["OperationId"]);
+        Assert.Equal(status, failure.Fields["Status"]);
+        Assert.Equal(azureStatus, failure.Fields["AzureStatus"]);
+        Assert.Equal(nameof(RequestFailedException), failure.Fields["ExceptionType"]);
+        Assert.DoesNotContain(sensitive, failure.Message);
+        Assert.DoesNotContain("11111111", failure.Message);
+    }
+
+    [Fact]
+    public async Task CancellationIsLoggedAndPropagated()
+    {
+        var logger = new RecordingLogger();
+        var command = new ResourceGroupCreateCommand(_service, new("stdio", null, false), logger);
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => command.ExecuteAsync(Request(), cancellation.Token));
+
+        Assert.Equal(2, logger.Entries.Count);
+        Assert.Equal(logger.Entries[0].Fields["OperationId"], logger.Entries[1].Fields["OperationId"]);
+        Assert.Contains("cancelled", logger.Entries[1].Message);
+    }
+
+    private sealed class RecordingLogger : ILogger<ResourceGroupCreateCommand>
+    {
+        public List<(LogLevel Level, string Message, Dictionary<string, object?> Fields)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            var fields = Assert.IsAssignableFrom<IEnumerable<KeyValuePair<string, object?>>>(state)
+                .ToDictionary(pair => pair.Key, pair => pair.Value);
+            Entries.Add((logLevel, formatter(state, exception), fields));
+        }
     }
 
     private ResourceGroupCreateCommand CreateCommand(bool readOnly = false) =>

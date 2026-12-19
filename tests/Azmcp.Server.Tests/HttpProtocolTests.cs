@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
@@ -29,6 +30,28 @@ public sealed class HttpProtocolTests()
     private static readonly SymmetricSecurityKey SigningKey =
         new(Encoding.UTF8.GetBytes("only-for-local-tests-not-a-production-signing-key"));
     private static string Issuer => $"https://login.microsoftonline.com/{AuthenticationTests.Tenant}/v2.0";
+
+    [Fact]
+    public async Task LoggingLevelsFollowConfiguredCategoryOverrides()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Entra:TenantId"] = AuthenticationTests.Tenant,
+            ["Entra:ClientId"] = AuthenticationTests.Client,
+            ["AzureAuth:Strategy"] = "HostingEnvironmentIdentity",
+            ["Mcp:Resource"] = "http://localhost/mcp",
+            ["Logging:LogLevel:Default"] = "Warning",
+            ["Logging:LogLevel:Azmcp"] = "Information"
+        });
+        ServerHost.AddHttpServices(builder, new("http", null, false));
+        await using var app = builder.Build();
+        var factory = app.Services.GetRequiredService<ILoggerFactory>();
+
+        Assert.True(factory.CreateLogger<ResourceGroupCreateCommand>().IsEnabled(LogLevel.Information));
+        Assert.False(factory.CreateLogger("Other").IsEnabled(LogLevel.Information));
+        Assert.True(factory.CreateLogger("Other").IsEnabled(LogLevel.Warning));
+    }
 
     [Fact]
     public async Task AnonymousMcpIsRejectedAndMetadataIsDiscoverable()

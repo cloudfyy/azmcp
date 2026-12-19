@@ -2,7 +2,7 @@
   "servers": {
     "azmcp-demo": {
       "type": "stdio",
-      "command": "${workspaceFolder}\\.work\\publish\\azmcp-demo.exe",
+      "command": "${workspaceFolder}\\.work\\publish\\azmcp-quar.exe",
       "args": [
         "--transport",
         "stdio"

@@ -24,7 +24,7 @@ jobs:
       - name: Test published server
         shell: pwsh
         run: |
-          $env:AZMCP_TEST_SERVER_PATH = (Resolve-Path .\artifacts\azmcp-windows-x64\azmcp-demo.exe).Path
+          $env:AZMCP_TEST_SERVER_PATH = (Resolve-Path .\artifacts\azmcp-windows-x64\azmcp-quar.exe).Path
           dotnet test --project .\tests\Azmcp.Server.Tests\Azmcp.Server.Tests.csproj --filter-class "*StdioProtocolTests"
       - uses: actions/upload-artifact@v4
         with:

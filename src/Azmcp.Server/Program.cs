@@ -11,7 +11,7 @@ public static class Program
         {
             if (args is ["--help"] or ["-h"])
             {
-                Console.WriteLine("azmcp-demo [server start] [--transport stdio|http] [--urls <binding>] [--read-only]");
+                Console.WriteLine("azmcp-quar [server start] [--transport stdio|http] [--urls <binding>] [--read-only]");
                 return 0;
             }
 

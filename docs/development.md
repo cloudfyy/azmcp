@@ -53,7 +53,7 @@ dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj -c Release -r win-x64 --se
 ```
 
 Distribute the publish directory, including `appsettings.json`. Configure an MCP client to
-run `azmcp-demo.exe` with `--transport stdio`; do not prefix the executable with `dotnet`.
+run `azmcp-quar.exe` with `--transport stdio`; do not prefix the executable with `dotnet`.
 Publish separately for other operating systems and architectures.
 
 The [Windows build workflow](../.github/workflows/build-windows.yml) can also be run manually
@@ -72,12 +72,12 @@ dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj -c Release -r win-x64 -p:P
 To run the stdio protocol check against either published executable:
 
 ```powershell
-$env:AZMCP_TEST_SERVER_PATH = (Resolve-Path .\.work\native\azmcp-demo.exe).Path
+$env:AZMCP_TEST_SERVER_PATH = (Resolve-Path .\.work\native\azmcp-quar.exe).Path
 dotnet test --project .\tests\Azmcp.Server.Tests\Azmcp.Server.Tests.csproj --no-build --filter-class "*StdioProtocolTests"
 Remove-Item Env:\AZMCP_TEST_SERVER_PATH
 ```
 
-For the self-contained publish, substitute `.\.work\publish\azmcp-demo.exe` in the first command.
+For the self-contained publish, substitute `.\.work\publish\azmcp-quar.exe` in the first command.
 
 ## Credentials and Azure China
 

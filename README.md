@@ -38,7 +38,7 @@ Sign in to the intended Azure tenant and start the server:
 
 ```powershell
 az login --tenant <tenant-id>
-.\.work\publish\azmcp-demo.exe --transport stdio
+.\.work\publish\azmcp-quar.exe --transport stdio
 ```
 
 To use it with VS Code, open the workspace after publishing or installing the artifact. The included
@@ -54,7 +54,7 @@ the China cloud:
 $env:AzureAuth__Cloud = "AzureChina"
 az cloud set --name AzureChinaCloud
 az login --tenant <china-tenant-id>
-.\.work\publish\azmcp-demo.exe --transport stdio
+.\.work\publish\azmcp-quar.exe --transport stdio
 ```
 
 The server process must receive `AzureAuth__Cloud=AzureChina`; when using VS Code, set it in

@@ -36,10 +36,40 @@ Hosting environment credentials use Azure Identity's own variables, such as `AZU
 `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`; `Entra__ClientSecret` is for HTTP OBO and does
 not configure `EnvironmentCredential`.
 
+### Logging
+
+Logs are written to stderr for both transports; stdout is reserved for MCP stdio messages.
+The server does not write log files. The MCP client or hosting environment determines where
+stderr is displayed or collected.
+
+Each tool invocation logs its start and completion with a generated `OperationId` and tool
+name. Completion logs include duration in milliseconds and either the `Created` flag on
+success, or the sanitized tool status, Azure HTTP status when available, and exception type
+on failure. Cancellation is logged and propagated. These IDs correlate this server's start and
+completion records; they are not MCP request IDs or Azure request IDs. Tool arguments, tokens,
+exception messages, and backend response bodies are not included in these application logs.
+Other framework and SDK categories have their own logging behavior; review their output before
+enabling verbose logging in production.
+
+Set `Logging:LogLevel` in `appsettings.json` or use environment variables in the server
+process. Supported minimum levels are `Trace`, `Debug`, `Information`, `Warning`, `Error`,
+`Critical`, and `None`; more specific categories override `Default`. For example:
+
+```powershell
+$env:Logging__LogLevel__Default = "Warning"
+$env:Logging__LogLevel__Azmcp = "Information"
+.\.work\publish\azmcp-quar.exe --transport stdio
+```
+
+In VS Code, place the same variables in the server entry's `env` object and restart the
+server. Success, start, and cancellation records are `Information`; expected 4xx tool errors
+are `Warning`, and 5xx failures are `Error`. Lowering a category's minimum level increases
+output; setting it to `None` disables that category.
+
 ### Startup options
 
 ```text
-azmcp-demo [server start] [--transport stdio|http] [--urls <binding>] [--read-only]
+azmcp-quar [server start] [--transport stdio|http] [--urls <binding>] [--read-only]
 ```
 
 | Option | Default | Description |
@@ -69,7 +99,7 @@ operations; `AzureAuth__Strategy` does not switch stdio to OBO.
      "servers": {
        "azmcp-demo": {
          "type": "stdio",
-         "command": "${workspaceFolder}\\.work\\publish\\azmcp-demo.exe",
+         "command": "${workspaceFolder}\\.work\\publish\\azmcp-quar.exe",
          "args": [
            "--transport",
            "stdio"
@@ -147,7 +177,7 @@ $env:Entra__ClientId = "<server-application-client-id>"
 $env:Entra__ClientSecret = "<inject-from-your-secret-store>"
 $env:AzureAuth__Strategy = "OnBehalfOf"
 $env:Mcp__Resource = "http://localhost:5000/mcp"
-.\.work\publish\azmcp-demo.exe --transport http
+.\.work\publish\azmcp-quar.exe --transport http
 ```
 
 Set `AzureAuth__Cloud=AzureChina` before startup if using Azure China.
