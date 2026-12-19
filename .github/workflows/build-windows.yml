@@ -22,7 +22,7 @@ jobs:
       - name: Include MCP client configuration
         run: Copy-Item .\.vscode\mcp.json .\artifacts\azmcp-windows-x64\mcp.json
       - name: Include installer
-        run: Copy-Item .\scripts\install.ps1 .\artifacts\azmcp-windows-x64\install.ps1
+        run: Copy-Item .\scripts\package.ps1 .\artifacts\azmcp-windows-x64\package.ps1
       - name: Test published server
         shell: pwsh
         run: |

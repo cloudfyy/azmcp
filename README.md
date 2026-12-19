@@ -34,17 +34,17 @@ Keep `appsettings.json` beside the executable.
 
 ### Install for another MCP client
 
-The Windows artifact includes `install.ps1`. Extract it and run:
+The Windows artifact includes `package.ps1`. Extract it and run:
 
 ```powershell
-.\install.ps1 -Destination "$env:LOCALAPPDATA\azmcp-resource-quarantine"
+.\package.ps1 -Destination "$env:LOCALAPPDATA\azmcp-resource-quarantine"
 ```
 
 The destination must not already exist. The script copies the published files there and
 generates `mcp.example.json` with the installed executable's absolute path. It does not modify
 any MCP client configuration. Adapt the example to your agent's configuration format and
 configure the Azure cloud and credentials as needed. For a local build, run
-`.\scripts\install.ps1 -Destination <new-directory>` from the repository root; it uses
+`.\scripts\package.ps1 -Destination <new-directory>` from the repository root; it uses
 `.\.work\publish` by default. Use `-Source <publish-directory>` to choose another build.
 Stop any running server before installing a newer version to a different directory.
 

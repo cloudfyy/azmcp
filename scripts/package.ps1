@@ -37,7 +37,7 @@ if ($destinationPath.StartsWith($sourcePrefix, [StringComparison]::OrdinalIgnore
 
 New-Item -ItemType Directory -Path $destinationPath -Force | Out-Null
 Get-ChildItem -LiteralPath $sourcePath -Force |
-    Where-Object { $_.Name -notin @('install.ps1', 'mcp.json', 'mcp.example.json') } |
+    Where-Object { $_.Name -notin @('package.ps1', 'mcp.json', 'mcp.example.json') } |
     Copy-Item -Destination $destinationPath -Recurse
 
 $example = [ordered]@{

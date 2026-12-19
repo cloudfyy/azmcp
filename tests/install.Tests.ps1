@@ -2,17 +2,17 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ("azmcp-install-test-" + [guid]::NewGuid())
 $source = Join-Path $root 'package'
 $destination = Join-Path $root 'installed'
-$installer = Join-Path $PSScriptRoot '..\scripts\install.ps1'
+$installer = Join-Path $PSScriptRoot '..\scripts\package.ps1'
 
 try {
     New-Item -ItemType Directory -Path $source -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $source 'azmcp-quar.exe') -Value 'test executable'
     Set-Content -LiteralPath (Join-Path $source 'appsettings.json') -Value '{}'
     Set-Content -LiteralPath (Join-Path $source 'extra.txt') -Value 'additional published file'
-    Copy-Item -LiteralPath $installer -Destination (Join-Path $source 'install.ps1')
+    Copy-Item -LiteralPath $installer -Destination (Join-Path $source 'package.ps1')
     Set-Content -LiteralPath (Join-Path $source 'mcp.json') -Value '{}'
 
-    & (Join-Path $source 'install.ps1') -Destination $destination
+    & (Join-Path $source 'package.ps1') -Destination $destination
     $config = Get-Content -LiteralPath (Join-Path $destination 'mcp.example.json') -Raw | ConvertFrom-Json
     $server = $config.servers.'azmcp-resource-quarantine'
     if ($server.command -ne (Join-Path $destination 'azmcp-quar.exe') -or
@@ -20,7 +20,8 @@ try {
         throw 'Generated client configuration is incorrect.'
     }
     if (-not (Test-Path -LiteralPath (Join-Path $destination 'extra.txt')) -or
-        (Test-Path -LiteralPath (Join-Path $destination 'mcp.json'))) {
+        (Test-Path -LiteralPath (Join-Path $destination 'mcp.json')) -or
+        (Test-Path -LiteralPath (Join-Path $destination 'package.ps1'))) {
         throw 'Published files or example configuration were copied incorrectly.'
     }
 
