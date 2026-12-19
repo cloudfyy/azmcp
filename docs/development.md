@@ -56,6 +56,12 @@ Distribute the publish directory, including `appsettings.json`. Configure an MCP
 run `azmcp-demo.exe` with `--transport stdio`; do not prefix the executable with `dotnet`.
 Publish separately for other operating systems and architectures.
 
+The [Windows build workflow](../.github/workflows/build-windows.yml) can also be run manually
+from GitHub Actions. It publishes and tests the executable, then uploads an
+`azmcp-windows-x64` artifact containing the published files and `mcp.json`. The generated
+configuration expects the artifact contents in the workspace's `.work\publish` directory;
+see the [installation instructions](../README.md#download-a-build).
+
 Production code enables AOT analysis and disables reflection-based JSON serialization.
 Native AOT publishing additionally requires the platform's .NET Native AOT compiler prerequisites:
 

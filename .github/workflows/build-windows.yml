@@ -1,0 +1,33 @@
+name: Build Windows executable
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Publish self-contained server
+        run: dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o .\artifacts\azmcp-windows-x64
+      - name: Include MCP client configuration
+        run: Copy-Item .\.vscode\mcp.json .\artifacts\azmcp-windows-x64\mcp.json
+      - name: Test published server
+        shell: pwsh
+        run: |
+          $env:AZMCP_TEST_SERVER_PATH = (Resolve-Path .\artifacts\azmcp-windows-x64\azmcp-demo.exe).Path
+          dotnet test --project .\tests\Azmcp.Server.Tests\Azmcp.Server.Tests.csproj --filter-class "*StdioProtocolTests"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: azmcp-windows-x64
+          path: artifacts\azmcp-windows-x64\
+          if-no-files-found: error

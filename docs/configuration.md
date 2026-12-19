@@ -56,22 +56,21 @@ externally visible resource identifier advertised to clients.
 Stdio is the default transport. The server uses its hosting environment identity for Azure
 operations; `AzureAuth__Strategy` does not switch stdio to OBO.
 
-1. Build the project or publish the executable as described in the
-   [development guide](development.md#publish-a-windows-executable).
+1. Publish the executable as described in the
+   [development guide](development.md#publish-a-windows-executable), or download and install
+   the GitHub Actions artifact as described in the [README](../README.md#download-a-build).
 2. Authenticate the hosting identity and give it the necessary Azure RBAC permissions. For
    local Azure CLI authentication, run `az login --tenant <tenant-id>`.
 3. Configure an MCP client to launch the server. In VS Code, open the repository as the
-   workspace and use the included [`.vscode/mcp.json`](../.vscode/mcp.json), which runs the
-   Debug DLL:
+   workspace and use the included [`.vscode/mcp.json`](../.vscode/mcp.json):
 
    ```json
    {
      "servers": {
        "azmcp-demo": {
          "type": "stdio",
-         "command": "dotnet",
+         "command": "${workspaceFolder}\\.work\\publish\\azmcp-demo.exe",
          "args": [
-           "${workspaceFolder}\\src\\Azmcp.Server\\bin\\Debug\\net10.0\\azmcp-demo.dll",
            "--transport",
            "stdio"
          ]
@@ -79,20 +78,6 @@ operations; `AzureAuth__Strategy` does not switch stdio to OBO.
      }
    }
    ```
-
-Alternatively, after publishing to `.\.work\publish`, use the executable directly:
-
-```json
-{
-  "servers": {
-    "azmcp-demo": {
-      "type": "stdio",
-      "command": "${workspaceFolder}\\.work\\publish\\azmcp-demo.exe",
-      "args": ["--transport", "stdio"]
-    }
-  }
-}
-```
 
 The published executable is self-contained; do not use `dotnet` as its command. Standard output
 is reserved for MCP messages, and logs go to standard error. Add `--read-only` to `args` if
@@ -165,9 +150,7 @@ $env:Mcp__Resource = "http://localhost:5000/mcp"
 .\.work\publish\azmcp-demo.exe --transport http
 ```
 
-Set `AzureAuth__Cloud=AzureChina` before startup if using Azure China. To use the Debug DLL
-instead, replace the last command with
-`dotnet .\src\Azmcp.Server\bin\Debug\net10.0\azmcp-demo.dll --transport http`.
+Set `AzureAuth__Cloud=AzureChina` before startup if using Azure China.
 
 Connect an MCP HTTP client to `http://localhost:5000/mcp`, requesting
 `api://<server-client-id>/Mcp.Tools.ReadWrite`. The token audience must be the server client

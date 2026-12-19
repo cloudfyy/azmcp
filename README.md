@@ -13,15 +13,24 @@ and Azure China.
 
 ## Build
 
-Run from the repository root:
+Publish a self-contained Windows x64 executable from the repository root:
 
 ```powershell
-dotnet build .\Azmcp.slnx
+dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o .\.work\publish
 ```
 
-For self-contained executable publishing and tests, see the [development guide](docs/development.md).
+The executable does not require .NET to be installed on the target machine. For tests and other
+publishing options, see the [development guide](docs/development.md).
 
 ## Install and configure
+
+### Download a build
+
+Alternatively, run **Build Windows executable** in GitHub Actions and download the
+`azmcp-windows-x64` artifact from the completed run. Extract its contents into
+`<workspace>\.work\publish`, then copy its `mcp.json` to `<workspace>\.vscode\mcp.json`.
+If that file already exists, merge the `azmcp-demo` server entry instead of overwriting it.
+Keep `appsettings.json` beside the executable.
 
 ### Local stdio
 
@@ -29,11 +38,11 @@ Sign in to the intended Azure tenant and start the server:
 
 ```powershell
 az login --tenant <tenant-id>
-dotnet .\src\Azmcp.Server\bin\Debug\net10.0\azmcp-demo.dll --transport stdio
+.\.work\publish\azmcp-demo.exe --transport stdio
 ```
 
-To use it with VS Code, open this directory as the workspace and build first. The included
-[.vscode/mcp.json](.vscode/mcp.json) launches the built assembly directly. Logs go to stderr.
+To use it with VS Code, open the workspace after publishing or installing the artifact. The included
+[.vscode/mcp.json](.vscode/mcp.json) launches the executable directly. Logs go to stderr.
 The server tries environment credentials, managed identity, then Azure CLI.
 
 ### Azure China
@@ -45,7 +54,7 @@ the China cloud:
 $env:AzureAuth__Cloud = "AzureChina"
 az cloud set --name AzureChinaCloud
 az login --tenant <china-tenant-id>
-dotnet .\src\Azmcp.Server\bin\Debug\net10.0\azmcp-demo.dll --transport stdio
+.\.work\publish\azmcp-demo.exe --transport stdio
 ```
 
 The server process must receive `AzureAuth__Cloud=AzureChina`; when using VS Code, set it in
