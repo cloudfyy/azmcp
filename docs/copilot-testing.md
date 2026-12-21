@@ -1,111 +1,73 @@
-# Test the local MCP server with GitHub Copilot
+# Test the HTTP MCP server with VS Code
 
-This guide uses VS Code and the local Windows x64 stdio server. Tool discovery does not create
-Azure resources. The optional live call creates a real resource group and requires explicit
-approval and Azure permissions.
+The MCP server no longer supports stdio. Configure VS Code or another MCP client to connect to
+an authenticated HTTP endpoint hosted by the Windows App Service.
 
-## 1. Prepare the server
+## Before testing
 
-1. Enable GitHub Copilot in VS Code and open this repository as a workspace.
-2. Publish the self-contained executable from the repository root, or install the Windows
-   artifact as described in the [README](../README.md#download-a-build):
+1. Publish or deploy the framework-dependent .NET 10 App Service package.
+2. Confirm `GET /health` returns success.
+3. Confirm the Entra protected-resource metadata endpoint returns the App Service `/mcp` URL.
+4. Use a caller token with both:
+   - `Mcp.Tools.ReadWrite`
+   - `Mcp.Tools.Isolate`
+5. Confirm `Isolation__Enabled=true` and all PostgreSQL, protected-resource, and identity settings
+   are configured.
 
-   ```powershell
-   dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o .\.work\publish
-   ```
+No local executable is launched by VS Code in this mode.
 
-3. Confirm that `.\.work\publish\azmcp-quar.exe` exists and that `appsettings.json` is beside
-   it. The included [workspace MCP configuration](../.vscode/mcp.json) tells VS Code to run
-   that executable. Do not start a separate copy in a terminal for the VS Code test.
+## HTTP MCP configuration
 
-## 2. Configure Azure authentication
+Add an HTTP MCP server entry in the client configuration:
 
-Authentication is not needed merely to discover the tool. For the optional live call, sign
-in to the intended tenant and verify the subscription:
-
-```powershell
-az login --tenant <tenant-id>
-az account show --query "{subscription:id, tenant:tenantId, name:name}" --output table
+```json
+{
+  "servers": {
+    "azmcp-resource-quarantine": {
+      "type": "http",
+      "url": "https://<control-app>.azurewebsites.cn/mcp"
+    }
+  }
+}
 ```
 
-The server tries environment credentials, managed identity, then Azure CLI. A configured
-environment credential or available managed identity may therefore be used instead of the
-CLI identity. Ensure the identity actually used has resource-group read/write permissions on
-the target subscription; exact subscription-name lookup also needs permission to list
-subscriptions. Use a disposable test subscription and a supported region.
+Use the authentication flow supported by the client for the server's Entra protected resource.
+Do not place bearer tokens or client secrets in `mcp.json`.
 
-For Azure China, first review the effect on your CLI profile: `az cloud set` changes its active
-cloud, which may affect other users of that profile. Then run:
+## Verify discovery
 
-```powershell
-az cloud set --name AzureChinaCloud
-az login --tenant <china-tenant-id>
-az account show --query "{subscription:id, tenant:tenantId, name:name}" --output table
+Start the HTTP server entry in VS Code and list tools. Only `isolate` should be available.
+If the caller lacks `Mcp.Tools.Isolate`, or the server is read-only or isolation-disabled, no
+tool is returned.
+
+## Preview safely
+
+Run a preview first:
+
+```text
+Preview isolation for public target <IP-or-hostname> under ticket <ticket>.
+If more than one App Service candidate is returned, do not confirm and ask me to select one.
 ```
 
-Add `"env": { "AzureAuth__Cloud": "AzureChina" }` to the `azmcp-resource-quarantine` server entry in
-`.vscode\mcp.json`, alongside `command` and `args`, so VS Code passes the setting to the
-server. Use a China subscription and region, such as `chinaeast2`. Restart the server after
-changing configuration. Avoid committing local identity settings or secrets.
+Confirm the response does not change Azure:
 
-## 3. Start the server and inspect its tools
+- status is `ready-for-confirmation`, `needs-selection`, or `already-isolated`;
+- protected Automation Account, PostgreSQL, and control App Service candidates cannot be selected;
+- the response includes an operation ID, plan digest, expiry, baseline, and manual restore steps.
 
-1. Open [`.vscode/mcp.json`](../.vscode/mcp.json) and select **Start** above `azmcp-resource-quarantine`, if
-   shown. Alternatively, use **Chat: Open Customizations** > **MCP Servers** and start the
-   workspace server there. Review any workspace or server trust prompt before accepting it.
-2. Open Copilot Chat, select the Copilot session target and Agent mode, and open the tools
-   picker. Make sure `azmcp-resource-quarantine` and `resourcegroup_create` are available and enabled.
-   The exact labels and startup behavior can vary with VS Code and Copilot versions.
-3. Inspect the tool description and its three required inputs: `subscription`, `resourceGroup`,
-   and `location`. You can also ask Copilot:
+## Confirm only with approval
 
-   > Describe the `azmcp-resource-quarantine` `resourcegroup_create` tool and its required arguments.
-   > Do not call any tools or create resources.
-
-   Inspect the tools picker or server metadata rather than relying solely on the generated
-   answer. This step checks discovery, not execution or Azure connectivity.
-
-`--read-only` hides this tool and rejects direct calls. Do not enable it for this discovery
-test; use it when the goal is to prevent this server from exposing the write tool.
-
-## 4. Optional: perform a real tool call
-
-Proceed only after reviewing and approving the Azure write. Choose a disposable subscription,
-a resource-group name that is not already in use, and a region available to that subscription.
-For example, replace the placeholders in this prompt:
-
-> Using the `azmcp-resource-quarantine` `resourcegroup_create` tool, create resource group `<test-rg-name>`
-> in subscription `<test-subscription-id>` and region `<test-region>`. Before calling it,
-> show me the exact arguments and wait for my approval. Do not use another tool.
-
-Review the proposed tool name and all arguments. If VS Code presents a tool approval prompt,
-review and approve only the intended call. Approval behavior depends on the client and its
-settings; the server does not itself enforce an interactive confirmation. Azure RBAC still
-applies. Do not proceed if the client invokes an unexpected tool or arguments.
-
-Expand the tool call in the chat and confirm it is from `azmcp-resource-quarantine`. A successful result
-contains `id`, `name`, `location`, and `created`. `created: true` means a creation request
-followed an initial not-found response; `created: false` means the group was already found in
-the same region. The read-before-create check is not atomic. A plausible chat answer without
-an actual tool call does not prove execution.
-
-The server does not delete the group. After testing, independently verify which resource was
-created, review whether it is safe to remove, and delete it manually if appropriate. Never
-delete a reused or shared group as automatic cleanup.
+`confirm` is a real Azure write. Supply exactly the operation ID, digest, and confirmation text
+returned by preview only after the change has been approved. Do not retry automatically if the
+outcome is unknown.
 
 ## Troubleshooting
 
-- **Server does not start:** verify the EXE path and workspace folder in `mcp.json`, then
-  inspect the server output through VS Code's MCP server management view.
-- **Tool missing:** check the tools picker, server status, and that `--read-only` is absent.
-- **Azure authentication or authorization fails:** check the selected cloud, active CLI cloud,
-  tenant, and the actual credential selected from the chain; check its subscription RBAC.
-- **China cloud requests fail:** verify the server process has
-  `AzureAuth__Cloud=AzureChina`, the CLI is signed in to `AzureChinaCloud`, and the target
-  subscription and region are in Azure China.
-- **No invocation appears:** explicitly name the server and tool, check that the tool is
-  enabled, and inspect the expanded call rather than only the final response.
-
-See the [server configuration guide](configuration.md) for logging and authentication,
-and the [VS Code MCP documentation](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
-for current client controls.
+- **401:** invalid audience, issuer, tenant, lifetime, or signature.
+- **403:** missing MCP base permission or dedicated isolate permission.
+- **Tool absent:** check `--read-only`, `Isolation__Enabled`, protected-resource IDs, and caller
+  authorization.
+- **Database error:** check the control identity's PostgreSQL grants and
+  `isolation.service_logs` audit insert permission.
+- **Drift or unknown outcome:** create a new preview or reconcile the original operation; do not
+  rerun the old confirmation.

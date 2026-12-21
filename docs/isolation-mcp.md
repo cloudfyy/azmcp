@@ -2,7 +2,7 @@
 
 The `isolate` operation is hosted by the existing ASP.NET Core MCP server. It is **not** a
 second REST service: App Service runs the current executable in HTTP mode, clients call the
-`/mcp` MCP endpoint, and tool discovery exposes `isolate` alongside `resourcegroup_create`.
+`/mcp` MCP endpoint, and tool discovery exposes only `isolate` when it is enabled and authorized.
 
 The implementation does not deploy App Service or grant Azure write permission. The repository
 contains the application integration, SQL migration, tests, and App Service-compatible
@@ -89,11 +89,11 @@ read or delete privilege on that table.
 
 ## App Service configuration
 
-The self-contained Windows publish contains a
+The framework-dependent Windows publish contains a
 [`web.config`](../src/Azmcp.Server/web.config) that starts:
 
 ```text
-azmcp-quar.exe --transport http
+dotnet .\azmcp-quar.dll
 ```
 
 Configure these application settings on the control App Service:
@@ -120,14 +120,14 @@ Do not put a client secret or database token in App Service settings. `HostingEn
 uses the App Service managed identity. Enable HTTPS-only and configure `/health` as the health
 probe. Keep the control App Service separate from the test App Service being isolated.
 
-The existing source publishes a self-contained Windows x64 executable:
+The existing source publishes a framework-dependent package for a Windows App Service running
+.NET 10:
 
 ```powershell
 dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj `
   -c Release `
-  -r win-x64 `
-  --self-contained true `
-  -p:PublishSingleFile=true `
+  --no-self-contained `
+  -p:UseAppHost=false `
   -o .\.work\publish
 ```
 
@@ -218,8 +218,8 @@ not performed by this implementation.
 
 ## Logging
 
-The MCP process uses Serilog and keeps console output on stderr so stdout remains available to
-the MCP stdio transport. With `Isolation__LogToPostgres=true`, a bounded in-process queue sends
+The HTTP MCP process uses Serilog and keeps console output on stderr. With
+`Isolation__LogToPostgres=true`, a bounded in-process queue sends
 logs to `isolation.service_logs` in batches using the same managed-identity PostgreSQL principal.
 The request path never waits for a database log insert.
 
@@ -227,7 +227,7 @@ The `source_kind` column distinguishes:
 
 | Source kind | Examples |
 | --- | --- |
-| `mcp-command` | `resourcegroup_create` and `isolate` commands |
+| `mcp-command` | the `isolate` MCP command |
 | `isolation-service` | preview, claim, baseline, and verification orchestration |
 | `azure-arm` | App Service ARM adapter |
 | `postgres` | inventory and operation repository |

@@ -9,7 +9,6 @@ using ModelContextProtocol.Server;
 namespace Azmcp.Server.Commands;
 
 public sealed class McpToolRouter(
-    ResourceGroupCreateCommand resourceGroupCommand,
     IsolateCommand isolateCommand,
     IIsolationCallerContext isolationCallerContext,
     IsolationSettings isolationSettings,
@@ -21,15 +20,11 @@ public sealed class McpToolRouter(
     {
         cancellationToken.ThrowIfCancellationRequested();
         var tools = new List<Tool>();
-        if (!options.ReadOnly)
+        if (!options.ReadOnly
+            && isolationSettings.Enabled
+            && isolationCallerContext.HasIsolationPermission())
         {
-            tools.Add(ResourceGroupCreateCommand.CreateToolDefinition());
-            if (options.Transport == "http"
-                && isolationSettings.Enabled
-                && isolationCallerContext.HasIsolationPermission())
-            {
-                tools.Add(IsolateCommand.CreateToolDefinition());
-            }
+            tools.Add(IsolateCommand.CreateToolDefinition());
         }
 
         return ValueTask.FromResult(new ListToolsResult { Tools = tools });
@@ -42,8 +37,6 @@ public sealed class McpToolRouter(
         var toolName = request.Params?.Name;
         return toolName switch
         {
-            ResourceGroupCreateCommand.ToolName =>
-                resourceGroupCommand.CallToolAsync(request, cancellationToken),
             IsolateCommand.ToolName =>
                 isolateCommand.CallToolAsync(request, cancellationToken),
             _ => ValueTask.FromResult(new CallToolResult

@@ -60,17 +60,14 @@ public sealed class IsolateCommandTests
             Arg.Any<CancellationToken>());
     }
 
-    [Theory]
-    [InlineData(true, "http")]
-    [InlineData(false, "stdio")]
-    public async Task UnsafeTransportOrReadOnlyModeBlocksService(bool readOnly, string transport)
+    [Fact]
+    public async Task ReadOnlyModeBlocksService()
     {
         var service = Substitute.For<IIsolationService>();
         var command = CreateCommand(
             service,
             Substitute.For<IIsolationCallerContext>(),
-            readOnly,
-            transport);
+            readOnly: true);
 
         var result = await command.ExecuteAsync(
             Request("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42"}"""),
@@ -119,8 +116,7 @@ public sealed class IsolateCommandTests
     private static IsolateCommand CreateCommand(
         IIsolationService service,
         IIsolationCallerContext caller,
-        bool readOnly = false,
-        string transport = "http") =>
+        bool readOnly = false) =>
         new(
             service,
             caller,
@@ -137,7 +133,7 @@ public sealed class IsolateCommandTests
                     AutomationResourceId.ToLowerInvariant(),
                     PostgresResourceId.ToLowerInvariant()
                 ]),
-            new ServerOptions(transport, null, readOnly),
+            new ServerOptions(null, readOnly),
             NullLogger<IsolateCommand>.Instance);
 
     private static CallToolRequestParams Request(string json)

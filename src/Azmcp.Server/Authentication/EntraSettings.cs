@@ -25,7 +25,7 @@ public sealed record EntraSettings(
             throw new ToolInputException("HTTP requires Entra__TenantId and Entra__ClientId as nonempty UUIDs.");
         }
 
-        var strategy = configuration["AzureAuth:Strategy"] ?? "OnBehalfOf";
+        var strategy = configuration["AzureAuth:Strategy"] ?? "HostingEnvironmentIdentity";
         if (strategy is not ("OnBehalfOf" or "HostingEnvironmentIdentity"))
         {
             throw new ToolInputException("AzureAuth__Strategy must be OnBehalfOf or HostingEnvironmentIdentity.");

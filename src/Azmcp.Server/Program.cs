@@ -11,14 +11,12 @@ public static class Program
         {
             if (args is ["--help"] or ["-h"])
             {
-                Console.WriteLine("azmcp-quar [server start] [--transport stdio|http] [--urls <binding>] [--read-only]");
+                Console.WriteLine("azmcp-quar [server start] [--urls <binding>] [--read-only]");
                 return 0;
             }
 
             var options = ServerOptions.Parse(args);
-            using var host = options.Transport == "http"
-                ? ServerHost.CreateHttpApplication(options)
-                : ServerHost.CreateStdioHost(options);
+            using var host = ServerHost.CreateHttpApplication(options);
             await host.RunAsync();
             return 0;
         }

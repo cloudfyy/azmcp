@@ -61,7 +61,7 @@ public sealed record IsolationSettings(
             return;
         }
 
-        if (!string.Equals(authenticationStrategy ?? "OnBehalfOf", "HostingEnvironmentIdentity",
+        if (!string.Equals(authenticationStrategy ?? "HostingEnvironmentIdentity", "HostingEnvironmentIdentity",
                 StringComparison.Ordinal))
         {
             throw new ToolInputException(

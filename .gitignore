@@ -6,4 +6,3 @@
 TestResults/
 !.vscode/
 .vscode/*
-!.vscode/mcp.json

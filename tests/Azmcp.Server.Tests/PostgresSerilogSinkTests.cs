@@ -65,9 +65,9 @@ public sealed class PostgresSerilogSinkTests
         var commandOperationId = Guid.NewGuid();
 
         logger
-            .ForContext("SourceContext", "Azmcp.Server.Commands.ResourceGroupCreateCommand")
+            .ForContext("SourceContext", "Azmcp.Server.Commands.GenericCommand")
             .ForContext("OperationId", commandOperationId.ToString("N"))
-            .Information("Resource group command completed");
+            .Information("MCP command completed");
 
         Assert.True(queue.TryRead(out var entry));
         Assert.Null(entry.OperationId);

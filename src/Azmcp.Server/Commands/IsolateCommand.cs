@@ -47,9 +47,9 @@ public sealed class IsolateCommand(
                 throw new ToolInputException("isolate is unavailable in read-only mode.", 403);
             }
 
-            if (options.Transport != "http" || !settings.Enabled)
+            if (!settings.Enabled)
             {
-                throw new ToolInputException("isolate is available only on an enabled HTTP server.", 503);
+                throw new ToolInputException("isolate is not enabled on this server.", 503);
             }
 
             var arguments = IsolateOptions.Parse(request.Arguments);

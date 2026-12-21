@@ -44,10 +44,24 @@ public sealed class AuthenticationTests()
         {
             ["Entra:TenantId"] = Tenant,
             ["Entra:ClientId"] = Client,
+            ["AzureAuth:Strategy"] = "OnBehalfOf",
             ["Mcp:Resource"] = "http://localhost:5000/mcp"
         });
 
         Assert.Throws<ToolInputException>(() => EntraSettings.Load(configuration, Cloud()));
+    }
+
+    [Fact]
+    public void HttpDefaultsToHostingIdentity()
+    {
+        var configuration = Configuration(new()
+        {
+            ["Entra:TenantId"] = Tenant,
+            ["Entra:ClientId"] = Client,
+            ["Mcp:Resource"] = "http://localhost:5000/mcp"
+        });
+
+        Assert.False(EntraSettings.Load(configuration, Cloud()).UseOnBehalfOf);
     }
 
     [Theory]
@@ -127,11 +141,22 @@ public sealed class AuthenticationTests()
     [Theory]
     [InlineData("--transport", "invalid")]
     [InlineData("--transport")]
+    [InlineData("--urls")]
     [InlineData("--unknown", "value")]
-    [InlineData("--transport", "http", "--urls", "http://0.0.0.0:5000")]
-    [InlineData("--transport", "http", "--transport", "stdio")]
+    [InlineData("--urls", "http://0.0.0.0:5000")]
+    [InlineData("--urls", "http://localhost:5000", "--urls", "http://localhost:5001")]
     public void StartupRejectsInvalidOrUnsafeOptions(params string[] args) =>
         Assert.Throws<ToolInputException>(() => ServerOptions.Parse(args));
+
+    [Fact]
+    public void StartupAcceptsHttpBindingAndReadOnly()
+    {
+        var options = ServerOptions.Parse(
+            ["server", "start", "--urls", "https://localhost:5001", "--read-only"]);
+
+        Assert.Equal("https://localhost:5001", options.Urls);
+        Assert.True(options.ReadOnly);
+    }
 
     private static ClaimsPrincipal Principal(params Claim[] claims) =>
         new(new ClaimsIdentity(claims, "test"));

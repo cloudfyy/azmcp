@@ -44,11 +44,11 @@ public sealed class HttpProtocolTests()
             ["Logging:LogLevel:Default"] = "Warning",
             ["Logging:LogLevel:Azmcp"] = "Information"
         });
-        ServerHost.AddHttpServices(builder, new("http", null, false));
+        ServerHost.AddHttpServices(builder, new(null, false));
         await using var app = builder.Build();
         var factory = app.Services.GetRequiredService<ILoggerFactory>();
 
-        Assert.True(factory.CreateLogger<ResourceGroupCreateCommand>().IsEnabled(LogLevel.Information));
+        Assert.True(factory.CreateLogger<IsolateCommand>().IsEnabled(LogLevel.Information));
         Assert.False(factory.CreateLogger("Other").IsEnabled(LogLevel.Information));
         Assert.True(factory.CreateLogger("Other").IsEnabled(LogLevel.Warning));
     }
@@ -65,11 +65,11 @@ public sealed class HttpProtocolTests()
             ["Mcp:Resource"] = "http://localhost/mcp",
             ["Logging:LogLevel:Default"] = "None"
         });
-        ServerHost.AddHttpServices(builder, new("http", null, false));
+        ServerHost.AddHttpServices(builder, new(null, false));
         await using var app = builder.Build();
 
         var logger = app.Services.GetRequiredService<ILoggerFactory>()
-            .CreateLogger<ResourceGroupCreateCommand>();
+            .CreateLogger<IsolateCommand>();
 
         Assert.False(logger.IsEnabled(LogLevel.Critical));
     }
@@ -123,15 +123,16 @@ public sealed class HttpProtocolTests()
     [Fact]
     public async Task AuthorizedClientCanDiscoverToolAndSchema()
     {
-        await using var app = await StartAsync();
+        await using var app = await StartAsync(isolationEnabled: true);
         using var client = app.GetTestClient();
-        await using var mcp = await ConnectAsync(client);
+        await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
         var tool = Assert.Single(await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken));
 
-        Assert.Equal(ResourceGroupCreateCommand.ToolName, tool.Name);
-        Assert.True(tool.ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("resourceGroup", out _));
-        Assert.True(tool.ProtocolTool.OutputSchema?.GetProperty("properties").TryGetProperty("created", out _));
+        Assert.Equal(IsolateCommand.ToolName, tool.Name);
+        Assert.Equal(2, tool.ProtocolTool.InputSchema.GetProperty("oneOf").GetArrayLength());
+        Assert.True(tool.ProtocolTool.OutputSchema?.GetProperty("properties")
+            .TryGetProperty("manualRollbackSteps", out _));
     }
 
     [Fact]
@@ -142,8 +143,7 @@ public sealed class HttpProtocolTests()
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
         var tools = await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
-        Assert.Contains(tools, tool => tool.Name == ResourceGroupCreateCommand.ToolName);
-        Assert.Contains(tools, tool => tool.Name == IsolateCommand.ToolName);
+        Assert.Equal(IsolateCommand.ToolName, Assert.Single(tools).Name);
 
         var result = await mcp.CallToolAsync(
             IsolateCommand.ToolName,
@@ -168,13 +168,13 @@ public sealed class HttpProtocolTests()
 
         var tools = await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal([ResourceGroupCreateCommand.ToolName], tools.Select(tool => tool.Name));
+        Assert.Empty(tools);
     }
 
     [Fact]
     public async Task ReadOnlyDiscoveryDoesNotExposeWriteTool()
     {
-        await using var app = await StartAsync(readOnly: true);
+        await using var app = await StartAsync(readOnly: true, isolationEnabled: true);
         using var client = app.GetTestClient();
         await using var mcp = await ConnectAsync(client);
 
@@ -184,22 +184,22 @@ public sealed class HttpProtocolTests()
     [Fact]
     public async Task AuthorizedClientCanCallToolWithoutContactingAzure()
     {
-        await using var app = await StartAsync();
+        await using var app = await StartAsync(isolationEnabled: true);
         using var client = app.GetTestClient();
-        await using var mcp = await ConnectAsync(client);
+        await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
         var result = await mcp.CallToolAsync(
-            ResourceGroupCreateCommand.ToolName,
+            IsolateCommand.ToolName,
             new Dictionary<string, object?>
             {
-                ["subscription"] = "test",
-                ["resourceGroup"] = "demo",
-                ["location"] = "eastus"
+                ["action"] = "preview",
+                ["target"] = "20.10.20.30",
+                ["ticket"] = "INC-42"
             },
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(result.IsError);
-        Assert.True(result.StructuredContent?.GetProperty("created").GetBoolean());
+        Assert.Equal("ready-for-confirmation", result.StructuredContent?.GetProperty("status").GetString());
     }
 
     private static async Task<WebApplication> StartAsync(
@@ -233,11 +233,7 @@ public sealed class HttpProtocolTests()
                     "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control"
             });
         }
-        ServerHost.AddHttpServices(builder, new("http", null, readOnly));
-        var service = Substitute.For<IResourceGroupService>();
-        service.CreateAsync(Arg.Any<ResourceGroupCreateOptions>(), Arg.Any<CancellationToken>())
-            .Returns(new ResourceGroupCreateResult("/subscriptions/test/resourceGroups/demo", "demo", "eastus", true));
-        builder.Services.AddSingleton(service);
+        ServerHost.AddHttpServices(builder, new(null, readOnly));
         if (isolationEnabled)
         {
             var isolation = Substitute.For<IIsolationService>();

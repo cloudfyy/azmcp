@@ -15,26 +15,6 @@ namespace Azmcp.Server.Hosting;
 
 public static class ServerHost
 {
-    public static IHost CreateStdioHost(ServerOptions options)
-    {
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
-        {
-            ContentRootPath = AppContext.BaseDirectory,
-            Args = []
-        });
-        var cloud = AzureCloudSettings.Load(builder.Configuration);
-        AddCommonServices(
-            builder.Services,
-            builder.Logging,
-            options,
-            cloud,
-            builder.Configuration,
-            IsolationSettings.Load(builder.Configuration));
-        builder.Services.AddSingleton<IAzureTokenCredentialProvider, HostingEnvironmentTokenCredentialProvider>();
-        builder.Services.AddMcpServer().WithStdioServerTransport();
-        return builder.Build();
-    }
-
     public static WebApplication CreateHttpApplication(ServerOptions options)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
@@ -138,8 +118,6 @@ public static class ServerHost
             Enabled = isolationSettings.Enabled && isolationSettings.LogToPostgres
         };
         services.AddSingleton(logQueue);
-        services.AddSingleton<ResourceGroupCreateCommand>();
-        services.AddSingleton<IResourceGroupService, ResourceGroupService>();
         services.AddSingleton<PostgresConnectionFactory>();
         services.AddSingleton<IPostgresLogWriter, PostgresLogWriter>();
         if (logQueue.Enabled)
