@@ -1,0 +1,100 @@
+# Azure public inventory Runbook
+
+[`Scan-AzurePublicInventory.ps1`](../runbooks/Scan-AzurePublicInventory.ps1) performs read-only
+Azure discovery and publishes the result to PostgreSQL from one Azure Automation PowerShell job.
+It currently targets Azure China and uses an Automation system-assigned managed identity.
+
+## Collection and publication
+
+The Runbook:
+
+1. Reads the requested subscription metadata.
+2. Queries Azure Resource Graph for public IP allocations, public-IP owners, service endpoints,
+   and public DNS zones.
+3. Reads DNS zone record sets through ARM.
+4. Resolves endpoint hosts through DNS over HTTPS, with a system-DNS fallback.
+5. Retains every IP/host/resource/evidence path instead of assuming one IP has one owner.
+6. Publishes a generation to PostgreSQL only after all queries and DNS requests complete.
+
+All rows for one scan are written in one PostgreSQL transaction. A collection or database error
+rolls back the new generation and leaves the last successful generation available.
+
+The Runbook never calls an Azure write endpoint and is not an isolation or rollback implementation.
+
+## Parameters
+
+| Parameter | Purpose |
+| --- | --- |
+| `SubscriptionIds` | Comma-, space-, or semicolon-separated subscription IDs to scan. |
+| `PostgresHost` | PostgreSQL Flexible Server FQDN. |
+| `PostgresDatabase` | Inventory database; defaults to `inventory`. |
+| `IdentityName` | PostgreSQL principal for the Automation identity. |
+| `PostgresTokenResource` | OAuth resource for PostgreSQL tokens. The Azure China default is `https://ossrdbms-aad.database.chinacloudapi.cn`. |
+| `ArmEndpoint` | ARM endpoint; defaults to Azure China. |
+| `DnsOverHttpsUrl` | DoH endpoint; defaults to AliDNS. |
+| `MaxHostNames` | Fails safely if a scan exceeds the configured host-name limit. |
+| `SkipDatabasePublish` | Read-only collection mode for validation; not intended for scheduled operation. |
+| `SelfTest` | Runs dependency-free unit checks and exits without Azure access. |
+
+`PostgresTokenResource` is the token audience, not the database host. Azure issues a managed
+identity token for that resource and Npgsql supplies the token to PostgreSQL as the password.
+
+## Permissions
+
+The scanner infrastructure grants the Automation identity the built-in `Reader` role only on
+each explicitly configured subscription. It does not grant write, isolation, role-assignment,
+or network-configuration permissions.
+
+The PostgreSQL principal must have:
+
+- `CONNECT` on the inventory database.
+- `USAGE` on the `inventory` schema.
+- `SELECT`, `INSERT`, and the required limited `UPDATE` on generation rows.
+- `SELECT` and `INSERT` on mapping and log rows.
+
+The database administrator remains a separate Entra identity.
+
+## Driver
+
+The Runbook downloads Npgsql 10 from NuGet at runtime, verifies its SHA-512 package hash, and
+loads the .NET 10 assembly. NuGet.org egress must therefore be available to the Automation
+sandbox. If that dependency is replaced by an Automation package, use a valid PowerShell module
+package; do not upload the NuGet `.nupkg` directly as a PowerShell module.
+
+## Deploy
+
+First review the subscription-scoped what-if for
+[`infra/scanner/main.bicep`](../infra/scanner/main.bicep). The template creates the Runbook
+shell and Reader assignments. Scheduling is disabled by default.
+
+Then publish and verify the source:
+
+```powershell
+pwsh -NoProfile -File .\scripts\Deploy-InventoryRunbook.ps1 `
+  -SubscriptionId '<subscription-id>' `
+  -ResourceGroupName '<resource-group>' `
+  -AutomationAccountName '<automation-account>'
+```
+
+Run a manual job with the parameters above before enabling a schedule. The deployment script
+also verifies that the uploaded draft exactly matches the local source before publishing it.
+
+Enable the Bicep schedule only after reviewing successful manual scans, stale-generation handling,
+and the recurring job cost and frequency.
+
+## Validation
+
+Run:
+
+```powershell
+pwsh -NoProfile -File .\tests\inventory-runbook.Tests.ps1
+```
+
+The live Azure China test validated:
+
+- Resource Graph and ARM access with the managed identity.
+- PowerShell 7.6 preview execution.
+- Npgsql loading and verified-TLS PostgreSQL authentication.
+- A complete generation with multiple candidates for shared addresses.
+- Transaction rollback when a scan fails before publication.
+- The expected subscription-scoped `Reader` role and no Azure write permission.

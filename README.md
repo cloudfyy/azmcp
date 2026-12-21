@@ -5,6 +5,9 @@ design of [Template.Mcp.Server](https://github.com/microsoft/mcp/tree/main/serve
 It uses public NuGet packages and exposes a `resourcegroup_create` tool for Azure public cloud
 and Azure China.
 
+The repository also contains a separate Azure China inventory Automation Runbook. See the
+[inventory Runbook guide](docs/inventory-runbook.md) for deployment, permissions, and validation.
+
 ## Requirements
 
 - .NET 10 SDK and access to NuGet.org for building.
