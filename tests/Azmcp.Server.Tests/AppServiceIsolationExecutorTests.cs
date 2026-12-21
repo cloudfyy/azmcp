@@ -1,0 +1,112 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using Azmcp.Server.Authentication;
+using Azmcp.Server.Services;
+using Azure.Core;
+using Microsoft.Extensions.Configuration;
+using NSubstitute;
+using Xunit;
+
+namespace Azmcp.Server.Tests;
+
+public sealed class AppServiceIsolationExecutorTests
+{
+    private const string ResourceId =
+        "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test";
+
+    [Fact]
+    public async Task ReadUsesChinaArmScopeAndCapturesBaseline()
+    {
+        var scopes = new List<string>();
+        using var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("management.chinacloudapi.cn", request.RequestUri?.Host);
+            Assert.Equal("2024-04-01", request.RequestUri?.Query.TrimStart('?').Split('=')[1]);
+            var response = Response(
+                HttpStatusCode.OK,
+                $"{{\"id\":\"{ResourceId}\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\"}}}}");
+            response.Headers.ETag = new EntityTagHeaderValue("\"123\"");
+            return Task.FromResult(response);
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client, scopes);
+
+        var baseline = await executor.ReadBaselineAsync(
+            ResourceId,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("Enabled", baseline.PublicNetworkAccess);
+        Assert.Equal("Running", baseline.State);
+        Assert.Equal("\"123\"", baseline.ETag);
+        Assert.Contains("https://management.chinacloudapi.cn//.default", scopes);
+        Assert.Equal(64, baseline.Hash.Length);
+    }
+
+    [Fact]
+    public async Task DisablePatchesOnlyTheApprovedFieldWithETag()
+    {
+        using var handler = new StubHttpMessageHandler(async (request, cancellationToken) =>
+        {
+            Assert.Equal(HttpMethod.Patch, request.Method);
+            Assert.Equal("\"123\"", Assert.Single(request.Headers.IfMatch).Tag);
+            var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            Assert.Equal("""{"properties":{"publicNetworkAccess":"Disabled"}}""", body);
+            return Response(HttpStatusCode.OK, "{}");
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        await executor.DisablePublicNetworkAsync(
+            ResourceId,
+            "\"123\"",
+            TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ArmFailureDoesNotExposeResponseBody()
+    {
+        using var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(Response(HttpStatusCode.Forbidden, """{"secret":"backend"}""")));
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        var error = await Assert.ThrowsAsync<ArmRequestException>(() =>
+            executor.ReadBaselineAsync(ResourceId, TestContext.Current.CancellationToken));
+
+        Assert.Equal(403, error.Status);
+        Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
+    }
+
+    private static AppServiceIsolationExecutor CreateExecutor(
+        HttpClient client,
+        List<string>? scopes = null)
+    {
+        var provider = Substitute.For<IAzureTokenCredentialProvider>();
+        provider.GetCredentialAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<TokenCredential>(
+                new TestTokenCredential(context => scopes?.AddRange(context.Scopes))));
+        var factory = Substitute.For<IHttpClientFactory>();
+        factory.CreateClient("arm").Returns(client);
+        var cloud = AzureCloudSettings.Load(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["AzureAuth:Cloud"] = "AzureChina"
+            })
+            .Build());
+        var settings = new IsolationSettings(
+            true,
+            "postgres.example.test",
+            "inventory",
+            "control-principal",
+            "2024-04-01",
+            TimeSpan.FromHours(1),
+            TimeSpan.FromMinutes(10),
+            [ResourceId]);
+        return new(provider, factory, cloud, settings);
+    }
+
+    private static HttpResponseMessage Response(HttpStatusCode status, string json) =>
+        new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+}

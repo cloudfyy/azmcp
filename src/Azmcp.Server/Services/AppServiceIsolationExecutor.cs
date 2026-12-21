@@ -1,0 +1,112 @@
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Azmcp.Server.Authentication;
+using Azmcp.Server.Models;
+using Azure.Core;
+
+namespace Azmcp.Server.Services;
+
+public sealed class ArmRequestException(int status, string operation) : Exception(
+    $"ARM {operation} failed with HTTP {status}.")
+{
+    public int Status { get; } = status;
+}
+
+public sealed class AppServiceIsolationExecutor(
+    IAzureTokenCredentialProvider credentialProvider,
+    IHttpClientFactory httpClientFactory,
+    AzureCloudSettings cloud,
+    IsolationSettings settings) : IAppServiceIsolationExecutor
+{
+    public async Task<AppServiceBaseline> ReadBaselineAsync(
+        string resourceId,
+        CancellationToken cancellationToken)
+    {
+        using var request = await CreateRequestAsync(HttpMethod.Get, resourceId, cancellationToken);
+        using var client = httpClientFactory.CreateClient("arm");
+        using var response = await client.SendAsync(request, cancellationToken);
+        await EnsureSuccessAsync(response, "read App Service state");
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        var properties = document.RootElement.GetProperty("properties");
+        var publicNetworkAccess = properties.TryGetProperty("publicNetworkAccess", out var access)
+            ? access.GetString()
+            : null;
+        var state = properties.TryGetProperty("state", out var stateProperty)
+            ? stateProperty.GetString()
+            : null;
+        if (string.IsNullOrWhiteSpace(publicNetworkAccess) || string.IsNullOrWhiteSpace(state))
+        {
+            throw new InvalidOperationException(
+                "App Service GET did not return publicNetworkAccess and state.");
+        }
+
+        var id = document.RootElement.GetProperty("id").GetString()
+            ?? throw new InvalidOperationException("App Service GET returned no resource ID.");
+        var etag = response.Headers.ETag?.Tag;
+        var hash = Convert.ToHexStringLower(SHA256.HashData(
+            Encoding.UTF8.GetBytes(string.Join('\n',
+                AzureResourceId.Normalize(id), publicNetworkAccess, state))));
+        return new AppServiceBaseline(id, publicNetworkAccess, state, etag, hash);
+    }
+
+    public async Task DisablePublicNetworkAsync(
+        string resourceId,
+        string? baselineETag,
+        CancellationToken cancellationToken)
+    {
+        using var request = await CreateRequestAsync(
+            HttpMethod.Patch,
+            resourceId,
+            cancellationToken);
+        if (!string.IsNullOrWhiteSpace(baselineETag)
+            && EntityTagHeaderValue.TryParse(baselineETag, out var etag))
+        {
+            request.Headers.IfMatch.Add(etag);
+        }
+
+        request.Content = new StringContent(
+            """{"properties":{"publicNetworkAccess":"Disabled"}}""",
+            Encoding.UTF8,
+            "application/json");
+        using var client = httpClientFactory.CreateClient("arm");
+        using var response = await client.SendAsync(request, cancellationToken);
+        await EnsureSuccessAsync(response, "disable App Service public network access");
+    }
+
+    private async Task<HttpRequestMessage> CreateRequestAsync(
+        HttpMethod method,
+        string resourceId,
+        CancellationToken cancellationToken)
+    {
+        if (!AzureResourceId.TryValidateAppServiceSite(resourceId))
+        {
+            throw new InvalidOperationException("The App Service resource ID is invalid.");
+        }
+
+        var credential = await credentialProvider.GetCredentialAsync(cancellationToken);
+        var token = await credential.GetTokenAsync(
+            new TokenRequestContext([cloud.ArmTokenScope]),
+            cancellationToken);
+        var uri = new Uri(
+            cloud.ArmEndpoint,
+            $"{resourceId.TrimStart('/')}?api-version={settings.ArmApiVersion}");
+        var request = new HttpRequestMessage(method, uri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        request.Headers.Accept.ParseAdd("application/json");
+        return request;
+    }
+
+    private static async Task EnsureSuccessAsync(HttpResponseMessage response, string operation)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return;
+        }
+
+        await response.Content.CopyToAsync(Stream.Null);
+        throw new ArmRequestException((int)response.StatusCode, operation);
+    }
+}

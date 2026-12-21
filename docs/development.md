@@ -151,7 +151,7 @@ constitute live validation of Azure China support:
 | Check | Result |
 | --- | --- |
 | `dotnet build .\Azmcp.slnx --no-restore` | Passed, zero warnings and errors |
-| `dotnet test --project .\tests\Azmcp.Server.Tests\Azmcp.Server.Tests.csproj --no-build --no-restore --filter-not-trait "TestType=Live"` | 47 passed |
+| `dotnet test --project .\tests\Azmcp.Server.Tests\Azmcp.Server.Tests.csproj --no-build --no-restore --filter-not-trait "TestType=Live"` | 109 passed, including isolate safety, MCP routing, and Serilog audit/redaction tests |
 | `dotnet format .\Azmcp.slnx --verify-no-changes --no-restore` | Passed |
 | Native AOT publish for `win-x64` | Passed |
 | stdio initialize and tool discovery using the native executable | Passed |

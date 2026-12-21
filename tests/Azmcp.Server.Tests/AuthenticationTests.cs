@@ -76,6 +76,14 @@ public sealed class AuthenticationTests()
     public void AuthorizationRequiresExactScopeOrRole(string type, string value, bool allowed) =>
         Assert.Equal(allowed, EntraSettings.HasToolPermission(Principal(new Claim(type, value))));
 
+    [Theory]
+    [InlineData("scp", "Mcp.Tools.Isolate", true)]
+    [InlineData("scp", "unrelated Mcp.Tools.Isolate", true)]
+    [InlineData("roles", "Mcp.Tools.Isolate.All", true)]
+    [InlineData("roles", "Mcp.Tools.ReadWrite.All", false)]
+    public void IsolationAuthorizationRequiresDedicatedScopeOrRole(string type, string value, bool allowed) =>
+        Assert.Equal(allowed, EntraSettings.HasIsolationPermission(Principal(new Claim(type, value))));
+
     [Fact]
     public void OboRejectsCrossTenantAndApplicationOnlyCallers()
     {

@@ -13,6 +13,8 @@ public sealed record EntraSettings(
 {
     public const string RequiredScope = "Mcp.Tools.ReadWrite";
     public const string RequiredRole = "Mcp.Tools.ReadWrite.All";
+    public const string RequiredIsolationScope = "Mcp.Tools.Isolate";
+    public const string RequiredIsolationRole = "Mcp.Tools.Isolate.All";
     public string Authority => $"{Cloud.AuthorityHost.AbsoluteUri.TrimEnd('/')}/{TenantId}/v2.0";
 
     public static EntraSettings Load(IConfiguration configuration, AzureCloudSettings cloud)
@@ -55,4 +57,9 @@ public sealed record EntraSettings(
         user.FindAll("scp").Any(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
             .Contains(RequiredScope, StringComparer.Ordinal))
         || user.FindAll("roles").Any(claim => claim.Value == RequiredRole);
+
+    public static bool HasIsolationPermission(ClaimsPrincipal user) =>
+        user.FindAll("scp").Any(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Contains(RequiredIsolationScope, StringComparer.Ordinal))
+        || user.FindAll("roles").Any(claim => claim.Value == RequiredIsolationRole);
 }

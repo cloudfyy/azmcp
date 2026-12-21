@@ -7,6 +7,9 @@ and Azure China.
 
 The repository also contains a separate Azure China inventory Automation Runbook. See the
 [inventory Runbook guide](docs/inventory-runbook.md) for deployment, permissions, and validation.
+The existing HTTP MCP host can optionally expose a guarded, two-stage App Service `isolate` tool.
+See the [isolation integration guide](docs/isolation-mcp.md); it remains disabled until explicitly
+configured.
 
 ## Requirements
 

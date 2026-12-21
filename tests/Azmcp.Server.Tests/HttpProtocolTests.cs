@@ -54,6 +54,27 @@ public sealed class HttpProtocolTests()
     }
 
     [Fact]
+    public async Task NoneLoggingLevelSuppressesAllSeverities()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Entra:TenantId"] = AuthenticationTests.Tenant,
+            ["Entra:ClientId"] = AuthenticationTests.Client,
+            ["AzureAuth:Strategy"] = "HostingEnvironmentIdentity",
+            ["Mcp:Resource"] = "http://localhost/mcp",
+            ["Logging:LogLevel:Default"] = "None"
+        });
+        ServerHost.AddHttpServices(builder, new("http", null, false));
+        await using var app = builder.Build();
+
+        var logger = app.Services.GetRequiredService<ILoggerFactory>()
+            .CreateLogger<ResourceGroupCreateCommand>();
+
+        Assert.False(logger.IsEnabled(LogLevel.Critical));
+    }
+
+    [Fact]
     public async Task AnonymousMcpIsRejectedAndMetadataIsDiscoverable()
     {
         await using var app = await StartAsync();
@@ -114,6 +135,43 @@ public sealed class HttpProtocolTests()
     }
 
     [Fact]
+    public async Task EnabledHttpServerDiscoversAndRoutesIsolate()
+    {
+        await using var app = await StartAsync(isolationEnabled: true);
+        using var client = app.GetTestClient();
+        await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
+
+        var tools = await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Contains(tools, tool => tool.Name == ResourceGroupCreateCommand.ToolName);
+        Assert.Contains(tools, tool => tool.Name == IsolateCommand.ToolName);
+
+        var result = await mcp.CallToolAsync(
+            IsolateCommand.ToolName,
+            new Dictionary<string, object?>
+            {
+                ["action"] = "preview",
+                ["target"] = "20.10.20.30",
+                ["ticket"] = "INC-42"
+            },
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsError);
+        Assert.Equal("ready-for-confirmation", result.StructuredContent?.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task BaseMcpPermissionDoesNotDiscoverIsolate()
+    {
+        await using var app = await StartAsync(isolationEnabled: true);
+        using var client = app.GetTestClient();
+        await using var mcp = await ConnectAsync(client);
+
+        var tools = await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal([ResourceGroupCreateCommand.ToolName], tools.Select(tool => tool.Name));
+    }
+
+    [Fact]
     public async Task ReadOnlyDiscoveryDoesNotExposeWriteTool()
     {
         await using var app = await StartAsync(readOnly: true);
@@ -144,7 +202,10 @@ public sealed class HttpProtocolTests()
         Assert.True(result.StructuredContent?.GetProperty("created").GetBoolean());
     }
 
-    private static async Task<WebApplication> StartAsync(bool readOnly = false, string cloud = "AzurePublic")
+    private static async Task<WebApplication> StartAsync(
+        bool readOnly = false,
+        string cloud = "AzurePublic",
+        bool isolationEnabled = false)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
@@ -156,11 +217,46 @@ public sealed class HttpProtocolTests()
             ["AzureAuth:Strategy"] = "HostingEnvironmentIdentity",
             ["Mcp:Resource"] = "http://localhost/mcp"
         });
+        if (isolationEnabled)
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Isolation:Enabled"] = "true",
+                ["Isolation:LogToPostgres"] = "false",
+                ["Isolation:PostgresHost"] = "postgres.example.test",
+                ["Isolation:PostgresUsername"] = "control-principal",
+                ["Isolation:ProtectedResourceIds:0"] =
+                    "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Automation/automationAccounts/aa-scanner",
+                ["Isolation:ProtectedResourceIds:1"] =
+                    "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.DBforPostgreSQL/flexibleServers/psql-inventory",
+                ["Isolation:ProtectedResourceIds:2"] =
+                    "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control"
+            });
+        }
         ServerHost.AddHttpServices(builder, new("http", null, readOnly));
         var service = Substitute.For<IResourceGroupService>();
         service.CreateAsync(Arg.Any<ResourceGroupCreateOptions>(), Arg.Any<CancellationToken>())
             .Returns(new ResourceGroupCreateResult("/subscriptions/test/resourceGroups/demo", "demo", "eastus", true));
         builder.Services.AddSingleton(service);
+        if (isolationEnabled)
+        {
+            var isolation = Substitute.For<IIsolationService>();
+            isolation.ExecuteAsync(
+                    Arg.Any<IsolateOptions>(),
+                    Arg.Any<string>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(new IsolateResult(
+                    "preview",
+                    "ready-for-confirmation",
+                    Guid.NewGuid(),
+                    "20.10.20.30",
+                    [],
+                    [],
+                    null,
+                    "confirm explicitly",
+                    ["az rest --method patch --url 'restore'"]));
+            builder.Services.AddSingleton(isolation);
+        }
         builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, jwt =>
         {
             var issuer = cloud == "AzureChina"
@@ -202,9 +298,12 @@ public sealed class HttpProtocolTests()
         return request;
     }
 
-    private static Task<McpClient> ConnectAsync(HttpClient client)
+    private static Task<McpClient> ConnectAsync(
+        HttpClient client,
+        bool includeIsolationPermission = false)
     {
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token());
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", Token(includeIsolationPermission: includeIsolationPermission));
         var transport = new HttpClientTransport(
             new HttpClientTransportOptions
             {
@@ -217,14 +316,24 @@ public sealed class HttpProtocolTests()
         return McpClient.CreateAsync(transport, cancellationToken: TestContext.Current.CancellationToken);
     }
 
-    private static string Token(bool hasScope = true, bool wrongAudience = false, string? issuer = null)
+    private static string Token(
+        bool hasScope = true,
+        bool wrongAudience = false,
+        string? issuer = null,
+        bool includeIsolationPermission = false)
     {
         var token = new JwtSecurityToken(
             issuer ?? Issuer,
             wrongAudience ? AuthenticationTests.Tenant : AuthenticationTests.Client,
             [
                 new Claim("tid", AuthenticationTests.Tenant),
-                new Claim("scp", hasScope ? EntraSettings.RequiredScope : "unrelated")
+                new Claim("oid", "33333333-3333-3333-3333-333333333333"),
+                new Claim("scp",
+                    hasScope
+                        ? includeIsolationPermission
+                            ? $"{EntraSettings.RequiredScope} {EntraSettings.RequiredIsolationScope}"
+                            : EntraSettings.RequiredScope
+                        : "unrelated")
             ],
             DateTime.UtcNow.AddMinutes(-1),
             DateTime.UtcNow.AddMinutes(5),

@@ -1,11 +1,15 @@
 using Azmcp.Server.Authentication;
 using Azmcp.Server.Commands;
 using Azmcp.Server.Services;
+using Azmcp.Server.Services.Logging;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.AspNetCore.Authentication;
 using ModelContextProtocol.Authentication;
 using ModelContextProtocol.Server;
+using Serilog;
+using Serilog.Debugging;
+using Serilog.Events;
 
 namespace Azmcp.Server.Hosting;
 
@@ -18,8 +22,14 @@ public static class ServerHost
             ContentRootPath = AppContext.BaseDirectory,
             Args = []
         });
-        ConfigureLogging(builder.Logging);
-        AddCommonServices(builder.Services, options, AzureCloudSettings.Load(builder.Configuration));
+        var cloud = AzureCloudSettings.Load(builder.Configuration);
+        AddCommonServices(
+            builder.Services,
+            builder.Logging,
+            options,
+            cloud,
+            builder.Configuration,
+            IsolationSettings.Load(builder.Configuration));
         builder.Services.AddSingleton<IAzureTokenCredentialProvider, HostingEnvironmentTokenCredentialProvider>();
         builder.Services.AddMcpServer().WithStdioServerTransport();
         return builder.Build();
@@ -43,10 +53,14 @@ public static class ServerHost
     {
         var cloud = AzureCloudSettings.Load(builder.Configuration);
         var entra = EntraSettings.Load(builder.Configuration, cloud);
-        ConfigureLogging(builder.Logging);
-        AddCommonServices(builder.Services, options, cloud);
+        AddCommonServices(
+            builder.Services,
+            builder.Logging,
+            options,
+            cloud,
+            builder.Configuration,
+            IsolationSettings.Load(builder.Configuration));
         builder.Services.AddSingleton(entra);
-        builder.Services.AddHttpContextAccessor();
 
         if (entra.UseOnBehalfOf)
         {
@@ -82,7 +96,11 @@ public static class ServerHost
             {
                 Resource = entra.Resource.AbsoluteUri,
                 AuthorizationServers = [entra.Authority],
-                ScopesSupported = [$"api://{entra.ClientId}/{EntraSettings.RequiredScope}"],
+                ScopesSupported =
+                [
+                    $"api://{entra.ClientId}/{EntraSettings.RequiredScope}",
+                    $"api://{entra.ClientId}/{EntraSettings.RequiredIsolationScope}"
+                ],
                 BearerMethodsSupported = ["header"]
             };
         });
@@ -104,20 +122,94 @@ public static class ServerHost
         app.MapHealthChecks("/health").AllowAnonymous();
     }
 
-    private static void AddCommonServices(IServiceCollection services, ServerOptions options, AzureCloudSettings cloud)
+    private static void AddCommonServices(
+        IServiceCollection services,
+        ILoggingBuilder logging,
+        ServerOptions options,
+        AzureCloudSettings cloud,
+        IConfiguration configuration,
+        IsolationSettings isolationSettings)
     {
         services.AddSingleton(options);
         services.AddSingleton(cloud);
+        services.AddSingleton(isolationSettings);
+        var logQueue = new PostgresLogQueue
+        {
+            Enabled = isolationSettings.Enabled && isolationSettings.LogToPostgres
+        };
+        services.AddSingleton(logQueue);
         services.AddSingleton<ResourceGroupCreateCommand>();
         services.AddSingleton<IResourceGroupService, ResourceGroupService>();
+        services.AddSingleton<PostgresConnectionFactory>();
+        services.AddSingleton<IPostgresLogWriter, PostgresLogWriter>();
+        if (logQueue.Enabled)
+        {
+            services.AddHostedService<PostgresLogBackgroundService>();
+        }
+
+        services.AddSingleton<IIsolationCallerContext, HttpIsolationCallerContext>();
+        services.AddSingleton<IIsolationService, IsolationService>();
+        services.AddSingleton<IIsolationRepository, PostgresIsolationRepository>();
+        services.AddSingleton<IAppServiceIsolationExecutor, AppServiceIsolationExecutor>();
+        services.AddSingleton<IsolateCommand>();
+        services.AddSingleton<McpToolRouter>();
         services.AddSingleton<IConfigureOptions<McpServerOptions>, McpServerOptionsSetup>();
+        services.AddHttpContextAccessor();
         services.AddHttpClient("arm").ConfigurePrimaryHttpMessageHandler(
             static () => new HttpClientHandler { AllowAutoRedirect = false });
+        ConfigureLogging(logging, configuration, cloud, logQueue);
     }
 
-    private static void ConfigureLogging(ILoggingBuilder logging)
+    private static void ConfigureLogging(
+        ILoggingBuilder logging,
+        IConfiguration configuration,
+        AzureCloudSettings cloud,
+        PostgresLogQueue logQueue)
     {
         logging.ClearProviders();
-        logging.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Trace);
+        SelfLog.Enable(Console.Error);
+        var loggerConfiguration = new LoggerConfiguration()
+            .MinimumLevel.Is(ParseSerilogLevel(configuration["Logging:LogLevel:Default"]))
+            .Enrich.FromLogContext()
+            .Enrich.WithProperty("ApplicationName", "azmcp-resource-quarantine")
+            .Enrich.WithProperty(
+                "EnvironmentName",
+                configuration["DOTNET_ENVIRONMENT"] ?? configuration["ASPNETCORE_ENVIRONMENT"] ?? "Production")
+            .Enrich.WithProperty("AzureAuthority", cloud.AuthorityHost.Host)
+            .WriteTo.Console(
+                outputTemplate:
+                    "[{Timestamp:O} {Level:u3}] [{SourceContext}] {Message:lj}{NewLine}",
+                standardErrorFromLevel: LogEventLevel.Verbose);
+        foreach (var level in configuration.GetSection("Logging:LogLevel").GetChildren())
+        {
+            if (!level.Key.Equals("Default", StringComparison.OrdinalIgnoreCase))
+            {
+                loggerConfiguration.MinimumLevel.Override(level.Key, ParseSerilogLevel(level.Value));
+            }
+        }
+
+        if (logQueue.Enabled)
+        {
+            loggerConfiguration.WriteTo.Sink(
+                new PostgresSerilogSink(
+                    logQueue,
+                    configuration["DOTNET_ENVIRONMENT"]
+                        ?? configuration["ASPNETCORE_ENVIRONMENT"]
+                        ?? "Production"));
+        }
+
+        logging.AddSerilog(loggerConfiguration.CreateLogger(), dispose: true);
     }
+
+    private static LogEventLevel ParseSerilogLevel(string? value) =>
+        value?.ToLowerInvariant() switch
+        {
+            "verbose" or "trace" => LogEventLevel.Verbose,
+            "debug" => LogEventLevel.Debug,
+            "warning" => LogEventLevel.Warning,
+            "error" => LogEventLevel.Error,
+            "critical" or "fatal" => LogEventLevel.Fatal,
+            "none" => LogEventLevel.Fatal + 1,
+            _ => LogEventLevel.Information
+        };
 }

@@ -28,6 +28,12 @@ Values shown for `appsettings.json` are the committed defaults.
 | `Entra:ClientId` | `Entra__ClientId` | empty | Required nonempty server application client UUID for HTTP. |
 | `Entra:ClientSecret` | `Entra__ClientSecret` | not set | Required for HTTP OBO; not required for hosting-identity mode. |
 | `Mcp:Resource` | `Mcp__Resource` | `http://localhost:5000/mcp` | HTTP protected-resource identifier advertised to clients; see [HTTP configuration](#http-configuration). |
+| `Isolation:Enabled` | `Isolation__Enabled` | `false` | Enables the HTTP-only `isolate` MCP tool after all other required isolation settings are configured. |
+| `Isolation:PostgresHost` | `Isolation__PostgresHost` | empty | Azure PostgreSQL Flexible Server FQDN used by the control service. |
+| `Isolation:PostgresDatabase` | `Isolation__PostgresDatabase` | `inventory` | Inventory and isolation-operation database. |
+| `Isolation:PostgresUsername` | `Isolation__PostgresUsername` | empty | PostgreSQL Entra principal for the control App Service identity. |
+| `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Exact control-plane resource IDs that `isolate` must never target. Include the Automation Account, PostgreSQL server, and control App Service. |
+| `Isolation:LogToPostgres` | `Isolation__LogToPostgres` | `true` | Writes structured Serilog events to `isolation.service_logs` when isolation is enabled. |
 | `Logging:LogLevel:Default` | `Logging__LogLevel__Default` | `Information` | Default log level. |
 | `Logging:LogLevel:Microsoft.AspNetCore` | `Logging__LogLevel__Microsoft.AspNetCore` | `Warning` | ASP.NET Core log level. |
 | `Logging:LogLevel:Azure` | `Logging__LogLevel__Azure` | `Warning` | Azure SDK log level. |
@@ -38,9 +44,14 @@ not configure `EnvironmentCredential`.
 
 ### Logging
 
-Logs are written to stderr for both transports; stdout is reserved for MCP stdio messages.
-The server does not write log files. The MCP client or hosting environment determines where
-stderr is displayed or collected.
+Logs use Serilog for both transports. Console output is written to stderr; stdout remains
+reserved for MCP stdio messages. The server does not write log files.
+
+When isolation is enabled and `Isolation__LogToPostgres=true`, Serilog also queues application,
+MCP, isolation, ARM, PostgreSQL, and framework events for batched insertion into
+`isolation.service_logs`. Queue overflow or PostgreSQL write failure is reported through Serilog
+SelfLog on stderr, and database batches are retried. Only a property allow-list is persisted;
+tokens, client secrets, confirmation strings, and backend response bodies are not copied.
 
 Each tool invocation logs its start and completion with a generated `OperationId` and tool
 name. Completion logs include duration in milliseconds and either the `Created` flag on
@@ -76,7 +87,7 @@ azmcp-quar [server start] [--transport stdio|http] [--urls <binding>] [--read-on
 | --- | --- | --- |
 | `--transport` | `stdio` | Select `stdio` or `http`. |
 | `--urls` | `http://localhost:5000` for HTTP | HTTP only. One HTTPS origin or HTTP loopback origin, without a path other than `/`, user info, query, or fragment. |
-| `--read-only` | off | Hide `resourcegroup_create` and reject direct attempts to invoke it. |
+| `--read-only` | off | Hide mutating MCP tools, including `resourcegroup_create` and `isolate`, and reject direct attempts to invoke them. |
 
 Specify each option at most once. `--urls` sets the listener, whereas `Mcp__Resource` is the
 externally visible resource identifier advertised to clients.
@@ -162,10 +173,14 @@ HTTP requires a valid Microsoft Entra access token; MCP access cannot be anonymo
 3. Register or configure the **MCP client application** with the correct redirect URI and
    delegated permission to that scope. Grant the consent required by the tenant. This sample
    does not provide dynamic client registration or a login UI.
-4. For OBO, give the server application delegated **Azure Service Management /
+4. To use `isolate`, expose delegated scope `Mcp.Tools.Isolate` and application role
+   `Mcp.Tools.Isolate.All`. Authorization for `isolate` requires this permission in addition to
+   the base MCP permission. See the [isolation guide](isolation-mcp.md).
+5. For OBO, give the server application delegated **Azure Service Management /
    user_impersonation** permission and obtain the required consent. Create a client credential
    and supply it securely.
-5. Grant the calling user the required Azure RBAC permissions on the subscription.
+6. Grant the calling user the required Azure RBAC permissions on the subscription. Isolation
+   instead uses the control App Service managed identity and exact-target Azure RBAC.
 
 ### Run with on-behalf-of authentication
 
@@ -228,7 +243,10 @@ Invoke-RestMethod http://localhost:5000/.well-known/oauth-protected-resource/mcp
   **403:** verify the exact delegated scope or application role and its consent/assignment.
 - **Azure returns authorization errors:** check RBAC for the actual downstream identity.
   OBO uses the caller; hosting-identity mode and stdio use the server identity.
-- **Tool missing:** check whether `--read-only` was supplied.
+- **PostgreSQL logging fails:** check the control identity's `INSERT` grant on
+  `isolation.service_logs`, the isolation migration, and Serilog SelfLog messages on stderr.
+- **Tool missing:** check whether `--read-only` was supplied. `isolate` additionally requires
+  `Isolation__Enabled=true`, HTTP transport, and `Mcp.Tools.Isolate` or its application role.
 
 Default offline checks do not perform a real Azure operation or OBO exchange. Real allowed
 and denied OBO RBAC validation remains necessary before production use.
