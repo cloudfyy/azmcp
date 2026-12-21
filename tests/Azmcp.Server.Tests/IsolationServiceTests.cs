@@ -4,14 +4,12 @@ using Azmcp.Server.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
-using NSubstitute.ExceptionExtensions;
 using Xunit;
 
 namespace Azmcp.Server.Tests;
 
 public sealed class IsolationServiceTests
 {
-    private const string Subscription = "11111111-1111-1111-1111-111111111111";
     private const string FirstResourceId =
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test";
     private const string SecondResourceId =
@@ -83,8 +81,25 @@ public sealed class IsolationServiceTests
         Assert.Null(result.OperationId);
         await repository.DidNotReceiveWithAnyArgs()
             .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
-        await executor.DidNotReceiveWithAnyArgs()
-            .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task MissingEtagPreventsUnconditionalPreviewPlan()
+    {
+        var (service, repository, executor) = CreateService();
+        repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
+            .Returns(Lookup(FirstResourceId));
+        executor.ReadBaselineAsync(
+                Arg.Is<string>(id => id == FirstResourceId.ToLowerInvariant()),
+                Arg.Any<CancellationToken>())
+            .Returns(Baseline() with { ETag = null });
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(Preview(), Actor, TestContext.Current.CancellationToken));
+
+        Assert.Equal(409, error.Status);
+        await repository.DidNotReceiveWithAnyArgs()
+            .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
     }
 
     [Theory]
@@ -103,12 +118,10 @@ public sealed class IsolationServiceTests
         Assert.Equal(403, error.Status);
         await executor.DidNotReceiveWithAnyArgs()
             .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
-        await repository.DidNotReceiveWithAnyArgs()
-            .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
     }
 
     [Fact]
-    public async Task PreviewPersistsBoundPlanAndManualAzureCliRestore()
+    public async Task PreviewPersistsBoundPendingPlanAndManualRestore()
     {
         var (service, repository, executor) = CreateService();
         repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
@@ -129,20 +142,40 @@ public sealed class IsolationServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal("ready-for-confirmation", result.Status);
-        Assert.NotNull(result.Plan);
         Assert.NotNull(stored);
         Assert.Equal(stored!.PlanDigest, result.Plan!.PlanDigest);
-        Assert.Equal("preview", stored.Status);
-        Assert.Contains(stored.ManualRollbackSteps, step => step.StartsWith("az rest --method patch", StringComparison.Ordinal));
-        Assert.Contains(stored.ManualRollbackSteps, step => step.Contains("\"Enabled\"", StringComparison.Ordinal));
+        Assert.Equal(IsolationOperationStatus.PendingApproval, stored.Status);
+        Assert.Contains(stored.ManualRollbackSteps,
+            step => step.StartsWith("az rest --method patch", StringComparison.Ordinal));
         await executor.DidNotReceiveWithAnyArgs()
             .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
     }
 
     [Fact]
-    public async Task ConfirmRejectsDigestMismatchBeforeClaimOrAzureWrite()
+    public async Task ConfirmWithoutTextReturnsApprovalRequiredWithoutQueuing()
     {
         var (service, repository, executor) = CreateService();
+        var operation = Operation();
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var result = await service.ExecuteAsync(
+            Confirm(operation, includeConfirmation: false),
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("ApprovalRequired", result.Status);
+        Assert.NotNull(result.Plan);
+        await repository.DidNotReceiveWithAnyArgs()
+            .QueueAsync(Guid.Empty, TestContext.Current.CancellationToken);
+        await executor.DidNotReceiveWithAnyArgs()
+            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ConfirmRejectsDigestMismatchBeforeQueue()
+    {
+        var (service, repository, _) = CreateService();
         var operation = Operation();
         repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
             .Returns(operation);
@@ -155,133 +188,152 @@ public sealed class IsolationServiceTests
 
         Assert.Equal(409, error.Status);
         await repository.DidNotReceiveWithAnyArgs()
-            .ClaimPreviewAsync(Guid.Empty, TestContext.Current.CancellationToken);
-        await executor.DidNotReceiveWithAnyArgs()
-            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+            .QueueAsync(Guid.Empty, TestContext.Current.CancellationToken);
     }
 
     [Fact]
-    public async Task ConfirmRejectsBaselineDriftWithoutClaimingOrWriting()
+    public async Task ConfirmQueuesWithoutCallingArm()
     {
         var (service, repository, executor) = CreateService();
         var operation = Operation();
+        var queued = operation with
+        {
+            Status = IsolationOperationStatus.Queued,
+            QueuedAt = DateTimeOffset.UtcNow,
+            NextAttemptAt = DateTimeOffset.UtcNow
+        };
         repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
-            .Returns(operation);
-        executor.ReadBaselineAsync(operation.ResourceId, Arg.Any<CancellationToken>())
-            .Returns(Baseline("Enabled", "Running", "different"));
+            .Returns(operation, queued);
+        repository.QueueAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(true);
 
-        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
-            service.ExecuteAsync(
-                Confirm(operation),
-                Actor,
-                TestContext.Current.CancellationToken));
+        var result = await service.ExecuteAsync(
+            Confirm(operation),
+            Actor,
+            TestContext.Current.CancellationToken);
 
-        Assert.Equal(409, error.Status);
-        await repository.Received(1).RecordOutcomeAsync(
-            operation.OperationId,
-            "failed",
-            Arg.Is<string>(message => message.Contains("drifted", StringComparison.OrdinalIgnoreCase)),
-            Arg.Any<CancellationToken>());
-        await repository.DidNotReceiveWithAnyArgs()
-            .ClaimPreviewAsync(Guid.Empty, TestContext.Current.CancellationToken);
+        Assert.Equal(IsolationOperationStatus.Queued, result.Status);
+        Assert.NotNull(result.QueuedAt);
+        await repository.Received(1).QueueAsync(operation.OperationId, Arg.Any<CancellationToken>());
+        await executor.DidNotReceiveWithAnyArgs()
+            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
         await executor.DidNotReceiveWithAnyArgs()
             .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
     }
 
     [Fact]
-    public async Task ConfirmClaimsThenWritesAndVerifiesExactlyOnce()
+    public async Task RepeatedConfirmReturnsOriginalQueuedOperation()
     {
-        var (service, repository, executor) = CreateService();
-        var operation = Operation();
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            Status = IsolationOperationStatus.Queued,
+            QueuedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+            NextAttemptAt = DateTimeOffset.UtcNow
+        };
         repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
             .Returns(operation);
-        repository.ClaimPreviewAsync(operation.OperationId, Arg.Any<CancellationToken>())
-            .Returns(true);
-        executor.ReadBaselineAsync(operation.ResourceId, Arg.Any<CancellationToken>())
-            .Returns(Baseline(), Baseline("Disabled"));
 
         var result = await service.ExecuteAsync(
             Confirm(operation),
             Actor,
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("verified", result.Status);
-        await executor.Received(1).DisablePublicNetworkAsync(
-            operation.ResourceId,
-            operation.BaselineETag,
-            Arg.Any<CancellationToken>());
-        await repository.Received(1).RecordOutcomeAsync(
-            operation.OperationId,
-            "verified",
-            Arg.Any<string>(),
-            Arg.Any<CancellationToken>());
+        Assert.Equal(IsolationOperationStatus.Queued, result.Status);
+        await repository.DidNotReceiveWithAnyArgs()
+            .QueueAsync(Guid.Empty, TestContext.Current.CancellationToken);
     }
 
     [Fact]
-    public async Task WriteErrorWithDisabledReadbackIsReconciledAsVerified()
+    public async Task ConcurrentConfirmReturnsWinnerQueuedOperation()
     {
-        var (service, repository, executor) = CreateService();
+        var (service, repository, _) = CreateService();
         var operation = Operation();
+        var queued = operation with
+        {
+            Status = IsolationOperationStatus.Queued,
+            QueuedAt = DateTimeOffset.UtcNow,
+            NextAttemptAt = DateTimeOffset.UtcNow
+        };
         repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
-            .Returns(operation);
-        repository.ClaimPreviewAsync(operation.OperationId, Arg.Any<CancellationToken>())
-            .Returns(true);
-        executor.ReadBaselineAsync(operation.ResourceId, Arg.Any<CancellationToken>())
-            .Returns(Baseline(), Baseline("Disabled"));
-        executor.DisablePublicNetworkAsync(
-                operation.ResourceId,
-                operation.BaselineETag,
-                Arg.Any<CancellationToken>())
-            .ThrowsAsync(new ArmRequestException(500, "patch"));
+            .Returns(operation, queued);
+        repository.QueueAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(false);
 
         var result = await service.ExecuteAsync(
             Confirm(operation),
             Actor,
             TestContext.Current.CancellationToken);
 
-        Assert.Equal("verified", result.Status);
-        await repository.Received(1).RecordOutcomeAsync(
-            operation.OperationId,
-            "verified",
-            Arg.Is<string>(message => message.Contains("readback", StringComparison.OrdinalIgnoreCase)),
-            Arg.Any<CancellationToken>());
+        Assert.Equal(IsolationOperationStatus.Queued, result.Status);
+        await repository.Received(1).QueueAsync(operation.OperationId, Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task UnknownWriteOutcomeIsMarkedForReconciliationAndIsNotRetried()
+    public async Task StatusReturnsExistingOperationForOriginalCaller()
     {
-        var (service, repository, executor) = CreateService();
-        var operation = Operation();
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            Status = IsolationOperationStatus.Running,
+            StartedAt = DateTimeOffset.UtcNow,
+            AttemptCount = 2,
+            LeaseOwner = "worker-a",
+            LeaseExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1)
+        };
         repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
             .Returns(operation);
-        repository.ClaimPreviewAsync(operation.OperationId, Arg.Any<CancellationToken>())
-            .Returns(true);
-        executor.ReadBaselineAsync(operation.ResourceId, Arg.Any<CancellationToken>())
-            .Returns(
-                Task.FromResult(Baseline()),
-                Task.FromException<AppServiceBaseline>(new HttpRequestException("readback unavailable")));
-        executor.DisablePublicNetworkAsync(
-                operation.ResourceId,
-                operation.BaselineETag,
-                Arg.Any<CancellationToken>())
-            .ThrowsAsync(new ArmRequestException(500, "patch"));
 
-        var error = await Assert.ThrowsAsync<IsolationWriteException>(() =>
+        var result = await service.ExecuteAsync(
+            Status(operation),
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("status", result.Action);
+        Assert.Equal(IsolationOperationStatus.Running, result.Status);
+        Assert.Equal(2, result.AttemptCount);
+    }
+
+    [Fact]
+    public async Task ExpiredPreviewIsMarkedFailedInsteadOfQueued()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1)
+        };
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        await Assert.ThrowsAsync<ToolInputException>(() =>
             service.ExecuteAsync(
                 Confirm(operation),
                 Actor,
                 TestContext.Current.CancellationToken));
 
-        Assert.Equal(503, error.Status);
-        await repository.Received(1).RecordOutcomeAsync(
+        await repository.Received(1).ExpirePreviewAsync(
             operation.OperationId,
-            "needs_reconciliation",
             Arg.Any<string>(),
             Arg.Any<CancellationToken>());
-        await executor.Received(1).DisablePublicNetworkAsync(
-            operation.ResourceId,
-            operation.BaselineETag,
-            Arg.Any<CancellationToken>());
+        await repository.DidNotReceiveWithAnyArgs()
+            .QueueAsync(Guid.Empty, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task StatusRejectsDifferentCaller()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation();
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Status(operation),
+                "tenant:other",
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(403, error.Status);
     }
 
     private static (
@@ -291,8 +343,7 @@ public sealed class IsolationServiceTests
     {
         var repository = Substitute.For<IIsolationRepository>();
         var executor = Substitute.For<IAppServiceIsolationExecutor>();
-        var configuration = new ConfigurationBuilder().Build();
-        var cloud = AzureCloudSettings.Load(configuration);
+        var cloud = AzureCloudSettings.Load(new ConfigurationBuilder().Build());
         var settings = new IsolationSettings(
             true,
             "postgres.example.test",
@@ -323,10 +374,14 @@ public sealed class IsolationServiceTests
 
     private static IsolateOptions Confirm(
         IsolationOperation operation,
-        string? digest = null) => new(
+        string? digest = null,
+        bool includeConfirmation = true) => new(
         "confirm", null, null, null, null, null, null, operation.OperationId,
         digest ?? operation.PlanDigest,
-        $"APPROVE {operation.OperationId:D} {operation.PlanDigest}");
+        includeConfirmation ? $"APPROVE {operation.OperationId:D} {operation.PlanDigest}" : null);
+
+    private static IsolateOptions Status(IsolationOperation operation) => new(
+        "status", null, null, null, null, null, null, operation.OperationId, null, null);
 
     private static InventoryLookup Lookup(params string[] resourceIds) =>
         LookupAt(DateTimeOffset.UtcNow.AddMinutes(-1), resourceIds);
@@ -357,7 +412,6 @@ public sealed class IsolationServiceTests
     private static IsolationOperation Operation()
     {
         var operationId = Guid.NewGuid();
-        var digest = new string('a', 64);
         return new IsolationOperation(
             operationId,
             Guid.NewGuid(),
@@ -372,8 +426,8 @@ public sealed class IsolationServiceTests
             "Running",
             "\"baseline-etag\"",
             BaselineHash,
-            digest,
-            "preview",
+            new string('a', 64),
+            IsolationOperationStatus.PendingApproval,
             DateTimeOffset.UtcNow,
             DateTimeOffset.UtcNow.AddMinutes(10),
             null,

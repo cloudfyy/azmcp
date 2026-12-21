@@ -2,9 +2,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Azmcp.Server.Authentication;
 using Azmcp.Server.Models;
-using Azure;
-using Azure.Identity;
-using Npgsql;
 
 namespace Azmcp.Server.Services;
 
@@ -26,7 +23,8 @@ public sealed class IsolationService(
         {
             "preview" => PreviewAsync(options, actorId, cancellationToken),
             "confirm" => ConfirmAsync(options, actorId, cancellationToken),
-            _ => throw new ToolInputException("action must be preview or confirm.")
+            "status" => StatusAsync(options, actorId, cancellationToken),
+            _ => throw new ToolInputException("action must be preview, confirm, or status.")
         };
 
     private async Task<IsolateResult> PreviewAsync(
@@ -100,6 +98,13 @@ public sealed class IsolationService(
                 []);
         }
 
+        if (string.IsNullOrWhiteSpace(baseline.ETag))
+        {
+            throw new ToolInputException(
+                "ARM did not return an ETag for the App Service; a conditional isolation plan cannot be created.",
+                409);
+        }
+
         if (!baseline.PublicNetworkAccess.Equals("Enabled", StringComparison.OrdinalIgnoreCase))
         {
             throw new ToolInputException(
@@ -162,7 +167,7 @@ public sealed class IsolationService(
             baseline.ETag,
             baseline.Hash,
             planDigest,
-            "preview",
+            IsolationOperationStatus.PendingApproval,
             now,
             expiresAt,
             null,
@@ -198,169 +203,151 @@ public sealed class IsolationService(
             throw new ToolInputException("The isolation preview belongs to a different caller.", 403);
         }
 
-        if (operation.Status == "verified")
-        {
-            return ConfirmedResult(operation);
-        }
-
-        if (operation.Status is not "preview")
-        {
-            throw new ToolInputException(
-                $"The isolation operation is {operation.Status} and cannot be rerun; reconcile the original operation.",
-                409);
-        }
-
-        if (DateTimeOffset.UtcNow >= operation.ExpiresAt)
-        {
-            await repository.RecordOutcomeAsync(
-                operation.OperationId,
-                "failed",
-                "Preview expired before confirmation.",
-                cancellationToken);
-            throw new ToolInputException("The isolation preview expired. Create a new preview.", 409);
-        }
-
         if (!FixedEquals(operation.PlanDigest, options.PlanDigest!))
         {
             throw new ToolInputException("The confirmation planDigest does not match the preview.", 409);
         }
 
-        var expectedConfirmation = $"APPROVE {operation.OperationId:D} {operation.PlanDigest}";
-        if (!CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(expectedConfirmation),
-                Encoding.UTF8.GetBytes(options.Confirmation!)))
+        if (operation.Status is not IsolationOperationStatus.PendingApproval)
         {
-            throw new ToolInputException(
-                $"confirmation must be exactly '{expectedConfirmation}'.",
-                409);
+            ValidateConfirmation(operation, options.Confirmation, required: options.Confirmation is not null);
+            return OperationResult(operation, "confirm");
         }
 
-        var current = await executor.ReadBaselineAsync(operation.ResourceId, cancellationToken);
-        if (!current.Hash.Equals(operation.BaselineHash, StringComparison.Ordinal)
-            || !current.PublicNetworkAccess.Equals(
-                operation.PublicNetworkAccessBefore, StringComparison.OrdinalIgnoreCase)
-            || !current.State.Equals(operation.SiteStateBefore, StringComparison.OrdinalIgnoreCase))
+        if (DateTimeOffset.UtcNow >= operation.ExpiresAt)
         {
-            await repository.RecordOutcomeAsync(
+            await repository.ExpirePreviewAsync(
                 operation.OperationId,
-                "failed",
-                "Baseline drifted before confirmation; no Azure write was attempted.",
+                "Preview expired before confirmation.",
                 cancellationToken);
-            throw new ToolInputException(
-                "The App Service changed after preview. Create a new preview; no isolation write was attempted.",
-                409);
+            throw new ToolInputException("The isolation preview expired. Create a new preview.", 409);
         }
 
-        if (!await repository.ClaimPreviewAsync(operation.OperationId, cancellationToken))
+        if (options.Confirmation is null)
         {
-            throw new ToolInputException(
-                "The isolation operation was already claimed. Reconcile the original operation instead of retrying.",
-                409);
+            return ApprovalRequiredResult(operation);
         }
 
-        try
+        ValidateConfirmation(operation, options.Confirmation, required: true);
+
+        if (!await repository.QueueAsync(operation.OperationId, cancellationToken))
         {
-            await executor.DisablePublicNetworkAsync(
-                operation.ResourceId,
-                operation.BaselineETag,
-                cancellationToken);
-            var after = await executor.ReadBaselineAsync(operation.ResourceId, cancellationToken);
-            if (!after.PublicNetworkAccess.Equals(ProposedValue, StringComparison.OrdinalIgnoreCase))
+            operation = await repository.GetOperationAsync(operation.OperationId, cancellationToken)
+                ?? throw new InvalidOperationException("The queued isolation operation disappeared.");
+            if (operation.Status == IsolationOperationStatus.PendingApproval)
             {
-                await repository.RecordOutcomeAsync(
-                    operation.OperationId,
-                    "needs_reconciliation",
-                    "ARM accepted the write but readback did not show publicNetworkAccess=Disabled.",
-                    cancellationToken);
-                throw new ToolInputException(
-                    "Isolation write did not verify. Reconcile the operation before taking another action.",
-                    503);
+                if (DateTimeOffset.UtcNow >= operation.ExpiresAt)
+                {
+                    await repository.ExpirePreviewAsync(
+                        operation.OperationId,
+                        "Preview expired before queue transition.",
+                        cancellationToken);
+                    throw new ToolInputException("The isolation preview expired before it could be queued.", 409);
+                }
+
+                throw new ToolInputException("The isolation operation could not be queued. Check its original state.", 409);
             }
 
-            await repository.RecordOutcomeAsync(
-                operation.OperationId,
-                "verified",
-                "App Service publicNetworkAccess is Disabled; no automatic rollback was attempted.",
-                cancellationToken);
-            logger.LogInformation("Isolation operation verified. OperationId={OperationId}", operation.OperationId);
-            return ConfirmedResult(operation);
+            return OperationResult(operation, "confirm");
         }
-        catch (ToolInputException)
-        {
-            throw;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            logger.LogWarning(
-                "Isolation request was cancelled after the operation was claimed. OperationId={OperationId} requires reconciliation.",
-                operation.OperationId);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            var outcome = await ReconcileWriteAsync(operation, exception, cancellationToken);
-            if (outcome.Verified)
-            {
-                return ConfirmedResult(operation);
-            }
 
-            throw new IsolationWriteException(outcome.Status, outcome.Message, exception);
-        }
+        operation = await repository.GetOperationAsync(operation.OperationId, cancellationToken)
+            ?? throw new InvalidOperationException("The queued isolation operation disappeared.");
+        logger.LogInformation(
+            "Isolation operation queued. OperationId={OperationId} TargetResourceId={TargetResourceId}",
+            operation.OperationId, operation.ResourceId);
+        return OperationResult(operation, "confirm");
     }
 
-    private async Task<(bool Verified, int Status, string Message)> ReconcileWriteAsync(
-        IsolationOperation operation,
-        Exception writeException,
+    private async Task<IsolateResult> StatusAsync(
+        IsolateOptions options,
+        string actorId,
         CancellationToken cancellationToken)
     {
-        try
-        {
-            var after = await executor.ReadBaselineAsync(operation.ResourceId, cancellationToken);
-            if (after.PublicNetworkAccess.Equals(ProposedValue, StringComparison.OrdinalIgnoreCase))
-            {
-                await repository.RecordOutcomeAsync(
-                    operation.OperationId,
-                    "verified",
-                    $"The write response failed ({writeException.GetType().Name}), but ARM readback verified Disabled.",
-                    cancellationToken);
-                logger.LogWarning(
-                    "Isolation write returned an error but was verified. OperationId={OperationId} ExceptionType={ExceptionType}",
-                    operation.OperationId, writeException.GetType().Name);
-                return (true, 200, "Verified by ARM readback.");
-            }
-
-            await repository.RecordOutcomeAsync(
-                operation.OperationId,
-                "failed",
-                "The isolation write failed and ARM readback confirmed publicNetworkAccess was unchanged.",
-                cancellationToken);
-            return (false, 502, "The isolation write failed and did not change the target.");
-        }
-        catch (Exception readbackException)
-        {
-            await repository.RecordOutcomeAsync(
-                operation.OperationId,
-                "needs_reconciliation",
-                $"Write result is unknown because readback failed ({readbackException.GetType().Name}).",
-                cancellationToken);
-            logger.LogError(
-                "Isolation operation requires reconciliation. OperationId={OperationId} WriteException={WriteException} ReadbackException={ReadbackException}",
-                operation.OperationId, writeException.GetType().Name, readbackException.GetType().Name);
-            return (false, 503, "The write outcome is unknown and requires reconciliation of the original operation.");
-        }
+        EnsureEnabled();
+        var operation = await repository.GetOperationAsync(options.OperationId!.Value, cancellationToken)
+            ?? throw new ToolInputException("The isolation operation does not exist.", 404);
+        ValidateActor(operation, actorId);
+        return OperationResult(operation, "status");
     }
 
-    private IsolateResult ConfirmedResult(IsolationOperation operation) =>
+    private IsolateResult ApprovalRequiredResult(IsolationOperation operation) =>
         new(
             "confirm",
-            "verified",
+            "ApprovalRequired",
+            operation.OperationId,
+            operation.Target,
+            [],
+            [],
+            new IsolationPreviewPlan(
+                operation.OperationId,
+                operation.InventoryGenerationId,
+                operation.Target,
+                operation.Ticket,
+                operation.ResourceId,
+                Field,
+                operation.PublicNetworkAccessBefore,
+                ProposedValue,
+                operation.BaselineHash,
+                operation.PlanDigest,
+                operation.ExpiresAt,
+                operation.ManualRollbackSteps),
+            $"Confirm with: {ExpectedConfirmation(operation)}",
+            operation.ManualRollbackSteps,
+            AttemptCount: operation.AttemptCount);
+
+    private IsolateResult OperationResult(IsolationOperation operation, string action) =>
+        new(
+            action,
+            operation.Status,
             operation.OperationId,
             operation.Target,
             [],
             [],
             null,
-            "App Service publicNetworkAccess is Disabled. Automatic rollback was not attempted.",
-            operation.ManualRollbackSteps);
+            operation.Outcome ?? $"Operation is {operation.Status}.",
+            operation.ManualRollbackSteps,
+            operation.QueuedAt,
+            operation.StartedAt,
+            operation.VerifyingAt,
+            operation.CompletedAt,
+            operation.AttemptCount,
+            operation.NextAttemptAt,
+            operation.LastError);
+
+    private static void ValidateConfirmation(
+        IsolationOperation operation,
+        string? confirmation,
+        bool required)
+    {
+        if (!required)
+        {
+            return;
+        }
+
+        var expectedConfirmation = ExpectedConfirmation(operation);
+        if (confirmation is null
+            || confirmation.Length != expectedConfirmation.Length
+            || !CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(expectedConfirmation),
+                Encoding.UTF8.GetBytes(confirmation)))
+        {
+            throw new ToolInputException(
+                $"confirmation must be exactly '{expectedConfirmation}'.",
+                409);
+        }
+    }
+
+    private static string ExpectedConfirmation(IsolationOperation operation) =>
+        $"APPROVE {operation.OperationId:D} {operation.PlanDigest}";
+
+    private static void ValidateActor(IsolationOperation operation, string actorId)
+    {
+        if (!operation.ActorId.Equals(actorId, StringComparison.Ordinal))
+        {
+            throw new ToolInputException("The isolation operation belongs to a different caller.", 403);
+        }
+    }
 
     private IsolationCandidate[] BuildCandidates(IReadOnlyList<InventoryMapping> mappings) =>
         mappings
@@ -441,10 +428,4 @@ public sealed class IsolationService(
             throw new ToolInputException("isolate is not enabled on this server.", 503);
         }
     }
-}
-
-public sealed class IsolationWriteException(int status, string message, Exception inner) :
-    Exception(message, inner)
-{
-    public int Status { get; } = status;
 }

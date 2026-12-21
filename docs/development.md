@@ -75,8 +75,19 @@ uploads the framework-dependent `azmcp-appservice` artifact.
 
 - `preview`: read the latest complete inventory generation, resolve candidates, read the ARM
   baseline, and persist a short-lived audit plan;
-- `confirm`: bind caller, operation, plan digest, baseline, and confirmation text; then apply only
-  `properties.publicNetworkAccess=Disabled` and perform ARM readback.
+- `confirm`: bind caller, operation, plan digest, and either MRTR or explicit confirmation;
+  atomically move the operation to `Queued` without waiting for Azure;
+- `status`: return the PostgreSQL operation state and worker timestamps without performing a write.
+
+The App Service BackgroundService claims queued operations from PostgreSQL, reads and patches
+through the shared ARM executor, verifies readback, and records `Isolated`, `Failed`, or
+`ManualRequired`.
+
+The request path and worker intentionally share `IAppServiceIsolationExecutor`,
+`IIsolationRepository`, `PostgresConnectionFactory`, operation models, and settings. The worker
+does not contain a second ARM/PostgreSQL implementation. A separate worker project can be
+created later without duplicating these interfaces, but the current single App Service process
+keeps the dependency and deployment model simple.
 
 Protected control-plane resource IDs are environment configuration, not target allow-list code.
 They must include the scanner Automation Account, PostgreSQL server, and control App Service.
@@ -110,7 +121,7 @@ Azure and PostgreSQL operations use the App Service managed identity. OBO is not
 | Check | Result |
 | --- | --- |
 | `dotnet build .\Azmcp.slnx --no-restore` | Must pass with zero warnings and errors |
-| Offline .NET test suite | 80 passed after removing the resource-group and stdio tests |
+| Offline .NET test suite | Includes queue, lease, retry, MRTR elicitation, and explicit fallback tests |
 | Inventory Runbook tests | Runbook parser, self-tests, and Bicep compile |
 | `dotnet format .\Azmcp.slnx --verify-no-changes --no-restore` | Must pass |
 | Framework-dependent Windows App Service publish | Must pass and include `.dll`, `.runtimeconfig.json`, `appsettings.json`, and `web.config` |

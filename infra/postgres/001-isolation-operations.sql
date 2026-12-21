@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS isolation.operations (
     baseline_etag text,
     baseline_hash text NOT NULL CHECK (char_length(baseline_hash) = 64),
     plan_digest text NOT NULL UNIQUE CHECK (char_length(plan_digest) = 64),
-    status text NOT NULL CHECK (
+    status text NOT NULL CONSTRAINT operations_status_check CHECK (
         status IN ('preview', 'applying', 'verified', 'failed', 'needs_reconciliation')
     ),
     created_at timestamptz NOT NULL DEFAULT now(),

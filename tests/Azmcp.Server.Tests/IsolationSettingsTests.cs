@@ -68,6 +68,22 @@ public sealed class IsolationSettingsTests
         Assert.Contains("Automation Account, PostgreSQL Flexible Server, and control App Service", error.Message);
     }
 
+    [Fact]
+    public void WorkerDefaultsAndRetryBoundsAreValidated()
+    {
+        var settings = IsolationSettings.Load(Configuration(Enabled("HostingEnvironmentIdentity")));
+
+        Assert.True(settings.WorkerEnabled);
+        Assert.Equal(3, settings.WorkerMaxAttempts);
+        Assert.True(settings.WorkerRetryBaseSeconds <= settings.WorkerRetryMaxSeconds);
+
+        var values = Enabled("HostingEnvironmentIdentity");
+        values["Isolation:WorkerRetryBaseSeconds"] = "60";
+        values["Isolation:WorkerRetryMaxSeconds"] = "5";
+        var error = Assert.Throws<ToolInputException>(() => IsolationSettings.Load(Configuration(values)));
+        Assert.Contains("must not exceed", error.Message);
+    }
+
     private static Dictionary<string, string?> Enabled(
         string strategy,
         bool includeTarget = true)

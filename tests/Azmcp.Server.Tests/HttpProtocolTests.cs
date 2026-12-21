@@ -16,10 +16,12 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 using NSubstitute;
 using Xunit;
 
@@ -130,7 +132,7 @@ public sealed class HttpProtocolTests()
         var tool = Assert.Single(await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.Equal(IsolateCommand.ToolName, tool.Name);
-        Assert.Equal(2, tool.ProtocolTool.InputSchema.GetProperty("oneOf").GetArrayLength());
+        Assert.Equal(3, tool.ProtocolTool.InputSchema.GetProperty("oneOf").GetArrayLength());
         Assert.True(tool.ProtocolTool.OutputSchema?.GetProperty("properties")
             .TryGetProperty("manualRollbackSteps", out _));
     }
@@ -172,6 +174,126 @@ public sealed class HttpProtocolTests()
     }
 
     [Fact]
+    public async Task UnsupportedElicitationReturnsExplicitApprovalFallback()
+    {
+        var operationId = Guid.NewGuid();
+        var digest = new string('a', 64);
+        var isolation = Substitute.For<IIsolationService>();
+        isolation.ExecuteAsync(
+                Arg.Any<IsolateOptions>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(ApprovalRequired(operationId, digest));
+        await using var app = await StartAsync(
+            isolationEnabled: true,
+            isolationService: isolation);
+        using var client = app.GetTestClient();
+        await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
+
+        var result = await mcp.CallToolAsync(
+            IsolateCommand.ToolName,
+            ConfirmArguments(operationId, digest),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsError);
+        Assert.Equal("ApprovalRequired", result.StructuredContent?.GetProperty("status").GetString());
+        await isolation.Received(1).ExecuteAsync(
+            Arg.Is<IsolateOptions>(options => options.Confirmation == null),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task SupportedElicitationQueuesOnlyAfterUserAcceptance()
+    {
+        var operationId = Guid.NewGuid();
+        var digest = new string('a', 64);
+        var elicitationCalled = false;
+        var isolation = Substitute.For<IIsolationService>();
+        isolation.ExecuteAsync(
+                Arg.Any<IsolateOptions>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call =>
+                call.Arg<IsolateOptions>().Confirmation is null
+                    ? Task.FromResult(ApprovalRequired(operationId, digest))
+                    : Task.FromResult(Queued(operationId)));
+        await using var app = await StartAsync(
+            isolationEnabled: true,
+            isolationService: isolation);
+        using var client = app.GetTestClient();
+        await using var mcp = await ConnectAsync(
+            client,
+            includeIsolationPermission: true,
+            elicitationHandler: (_, _) =>
+            {
+                elicitationCalled = true;
+                return new ValueTask<ElicitResult>(
+                    new ElicitResult
+                    {
+                        Action = "accept",
+                        Content = new Dictionary<string, JsonElement>
+                        {
+                            ["approve"] = JsonSerializer.SerializeToElement(true)
+                        }
+                    });
+            });
+
+        var result = await mcp.CallToolAsync(
+            IsolateCommand.ToolName,
+            ConfirmArguments(operationId, digest),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(elicitationCalled);
+        Assert.Equal(IsolationOperationStatus.Queued, result.StructuredContent?.GetProperty("status").GetString());
+        await isolation.Received(2).ExecuteAsync(
+            Arg.Any<IsolateOptions>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+        await isolation.Received(1).ExecuteAsync(
+            Arg.Is<IsolateOptions>(options =>
+                options.Confirmation == $"APPROVE {operationId:D} {digest}"),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ElicitationDeclineDoesNotQueueOperation()
+    {
+        var operationId = Guid.NewGuid();
+        var digest = new string('a', 64);
+        var isolation = Substitute.For<IIsolationService>();
+        isolation.ExecuteAsync(
+                Arg.Any<IsolateOptions>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(ApprovalRequired(operationId, digest));
+        await using var app = await StartAsync(
+            isolationEnabled: true,
+            isolationService: isolation);
+        using var client = app.GetTestClient();
+        await using var mcp = await ConnectAsync(
+            client,
+            includeIsolationPermission: true,
+            elicitationHandler: (_, _) => new ValueTask<ElicitResult>(
+                new ElicitResult
+                {
+                    Action = "decline"
+                }));
+
+        var result = await mcp.CallToolAsync(
+            IsolateCommand.ToolName,
+            ConfirmArguments(operationId, digest),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal("ApprovalDeclined", result.StructuredContent?.GetProperty("status").GetString());
+        await isolation.Received(2).ExecuteAsync(
+            Arg.Is<IsolateOptions>(options => options.Confirmation == null),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task ReadOnlyDiscoveryDoesNotExposeWriteTool()
     {
         await using var app = await StartAsync(readOnly: true, isolationEnabled: true);
@@ -179,6 +301,9 @@ public sealed class HttpProtocolTests()
         await using var mcp = await ConnectAsync(client);
 
         Assert.Empty(await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.DoesNotContain(
+            app.Services.GetServices<IHostedService>(),
+            service => service is IsolationWorker);
     }
 
     [Fact]
@@ -205,7 +330,8 @@ public sealed class HttpProtocolTests()
     private static async Task<WebApplication> StartAsync(
         bool readOnly = false,
         string cloud = "AzurePublic",
-        bool isolationEnabled = false)
+        bool isolationEnabled = false,
+        IIsolationService? isolationService = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
@@ -222,6 +348,7 @@ public sealed class HttpProtocolTests()
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Isolation:Enabled"] = "true",
+                ["Isolation:WorkerEnabled"] = "false",
                 ["Isolation:LogToPostgres"] = "false",
                 ["Isolation:PostgresHost"] = "postgres.example.test",
                 ["Isolation:PostgresUsername"] = "control-principal",
@@ -236,22 +363,26 @@ public sealed class HttpProtocolTests()
         ServerHost.AddHttpServices(builder, new(null, readOnly));
         if (isolationEnabled)
         {
-            var isolation = Substitute.For<IIsolationService>();
-            isolation.ExecuteAsync(
-                    Arg.Any<IsolateOptions>(),
-                    Arg.Any<string>(),
-                    Arg.Any<CancellationToken>())
-                .Returns(new IsolateResult(
-                    "preview",
-                    "ready-for-confirmation",
-                    Guid.NewGuid(),
-                    "20.10.20.30",
-                    [],
-                    [],
-                    null,
-                    "confirm explicitly",
-                    ["az rest --method patch --url 'restore'"]));
-            builder.Services.AddSingleton(isolation);
+            if (isolationService is null)
+            {
+                isolationService = Substitute.For<IIsolationService>();
+                isolationService.ExecuteAsync(
+                        Arg.Any<IsolateOptions>(),
+                        Arg.Any<string>(),
+                        Arg.Any<CancellationToken>())
+                    .Returns(new IsolateResult(
+                        "preview",
+                        "ready-for-confirmation",
+                        Guid.NewGuid(),
+                        "20.10.20.30",
+                        [],
+                        [],
+                        null,
+                        "confirm explicitly",
+                        ["az rest --method patch --url 'restore'"]));
+            }
+
+            builder.Services.AddSingleton(isolationService);
         }
         builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, jwt =>
         {
@@ -296,7 +427,8 @@ public sealed class HttpProtocolTests()
 
     private static Task<McpClient> ConnectAsync(
         HttpClient client,
-        bool includeIsolationPermission = false)
+        bool includeIsolationPermission = false,
+        Func<ElicitRequestParams?, CancellationToken, ValueTask<ElicitResult>>? elicitationHandler = null)
     {
         client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", Token(includeIsolationPermission: includeIsolationPermission));
@@ -309,8 +441,74 @@ public sealed class HttpProtocolTests()
             client,
             loggerFactory: null,
             ownsHttpClient: false);
-        return McpClient.CreateAsync(transport, cancellationToken: TestContext.Current.CancellationToken);
+        var clientOptions = elicitationHandler is null
+            ? null
+            : new McpClientOptions
+            {
+                ProtocolVersion = "2026-07-28",
+                Capabilities = new ClientCapabilities
+                {
+                    Elicitation = new ElicitationCapability
+                    {
+                        Form = new FormElicitationCapability()
+                    }
+                },
+                Handlers = new McpClientHandlers
+                {
+                    ElicitationHandler = elicitationHandler
+                }
+            };
+        return McpClient.CreateAsync(
+            transport,
+            clientOptions,
+            loggerFactory: null,
+            cancellationToken: TestContext.Current.CancellationToken);
     }
+
+    private static Dictionary<string, object?> ConfirmArguments(Guid operationId, string digest) =>
+        new()
+        {
+            ["action"] = "confirm",
+            ["operationId"] = operationId,
+            ["planDigest"] = digest
+        };
+
+    private static IsolateResult ApprovalRequired(Guid operationId, string digest) =>
+        new(
+            "confirm",
+            "ApprovalRequired",
+            operationId,
+            "20.10.20.30",
+            [],
+            [],
+            new IsolationPreviewPlan(
+                operationId,
+                Guid.NewGuid(),
+                "20.10.20.30",
+                "INC-42",
+                "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test",
+                "properties.publicNetworkAccess",
+                "Enabled",
+                "Disabled",
+                new string('b', 64),
+                digest,
+                DateTimeOffset.UtcNow.AddMinutes(10),
+                ["az rest --method patch --url 'restore'"]),
+            $"Confirm with: APPROVE {operationId:D} {digest}",
+            ["az rest --method patch --url 'restore'"]);
+
+    private static IsolateResult Queued(Guid operationId) =>
+        new(
+            "confirm",
+            IsolationOperationStatus.Queued,
+            operationId,
+            "20.10.20.30",
+            [],
+            [],
+            null,
+            "Queued.",
+            ["az rest --method patch --url 'restore'"],
+            QueuedAt: DateTimeOffset.UtcNow);
 
     private static string Token(
         bool hasScope = true,

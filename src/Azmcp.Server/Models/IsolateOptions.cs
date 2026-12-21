@@ -44,6 +44,12 @@ public sealed record IsolateOptions(
             throw new ToolInputException("A confirm request cannot contain preview properties.");
         }
 
+        if (action == "status"
+            && arguments.Keys.Any(key => key is not ("action" or "operationId")))
+        {
+            throw new ToolInputException("A status request accepts only action and operationId.");
+        }
+
         var options = action switch
         {
             "preview" => new IsolateOptions(
@@ -67,8 +73,19 @@ public sealed record IsolateOptions(
                 null,
                 ReadRequiredGuid(arguments, "operationId"),
                 ReadRequiredString(arguments, "planDigest"),
-                ReadRequiredString(arguments, "confirmation")),
-            _ => throw new ToolInputException("action must be preview or confirm.")
+                ReadOptionalString(arguments, "confirmation")),
+            "status" => new IsolateOptions(
+                action,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                ReadRequiredGuid(arguments, "operationId"),
+                null,
+                null),
+            _ => throw new ToolInputException("action must be preview, confirm, or status.")
         };
         options.Validate();
         return options;
@@ -97,9 +114,19 @@ public sealed record IsolateOptions(
             return;
         }
 
+        if (Action == "status")
+        {
+            if (OperationId is null || OperationId == Guid.Empty)
+            {
+                throw new ToolInputException("operationId is required for status.");
+            }
+
+            return;
+        }
+
         if (Action != "confirm")
         {
-            throw new ToolInputException("action must be preview or confirm.");
+            throw new ToolInputException("action must be preview, confirm, or status.");
         }
 
         if (OperationId is null || OperationId == Guid.Empty)
@@ -113,8 +140,9 @@ public sealed record IsolateOptions(
             throw new ToolInputException("planDigest must be a 64-character SHA-256 hexadecimal digest.");
         }
 
-        if (string.IsNullOrWhiteSpace(Confirmation) || Confirmation.Any(char.IsControl)
-            || Confirmation.Length > 512)
+        if (Confirmation is not null
+            && (string.IsNullOrWhiteSpace(Confirmation) || Confirmation.Any(char.IsControl)
+                || Confirmation.Length > 512))
         {
             throw new ToolInputException("confirmation must be a nonempty string of at most 512 characters.");
         }

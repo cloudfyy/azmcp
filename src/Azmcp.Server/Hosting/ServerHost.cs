@@ -129,6 +129,12 @@ public static class ServerHost
         services.AddSingleton<IIsolationService, IsolationService>();
         services.AddSingleton<IIsolationRepository, PostgresIsolationRepository>();
         services.AddSingleton<IAppServiceIsolationExecutor, AppServiceIsolationExecutor>();
+        services.AddSingleton<IIsolationOperationProcessor, IsolationOperationProcessor>();
+        if (isolationSettings.Enabled && isolationSettings.WorkerEnabled && !options.ReadOnly)
+        {
+            services.AddHostedService<IsolationWorker>();
+        }
+
         services.AddSingleton<IsolateCommand>();
         services.AddSingleton<McpToolRouter>();
         services.AddSingleton<IConfigureOptions<McpServerOptions>, McpServerOptionsSetup>();

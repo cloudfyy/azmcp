@@ -108,7 +108,12 @@ public sealed class IsolateCommandTests
 
         Assert.Equal(IsolateCommand.ToolName, tool.Name);
         Assert.True(tool.Annotations?.DestructiveHint);
-        Assert.Equal(2, tool.InputSchema.GetProperty("oneOf").GetArrayLength());
+        var actions = tool.InputSchema.GetProperty("oneOf").EnumerateArray().ToArray();
+        Assert.Equal(3, actions.Length);
+        var confirm = actions[1];
+        Assert.DoesNotContain(
+            confirm.GetProperty("required").EnumerateArray().Select(element => element.GetString()),
+            required => required == "confirmation");
         Assert.True(tool.OutputSchema?.GetProperty("properties")
             .TryGetProperty("manualRollbackSteps", out _));
     }

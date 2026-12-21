@@ -65,7 +65,15 @@ public sealed record IsolationOperation(
     DateTimeOffset ExpiresAt,
     DateTimeOffset? CompletedAt,
     string? Outcome,
-    string[] ManualRollbackSteps);
+    string[] ManualRollbackSteps,
+    DateTimeOffset? QueuedAt = null,
+    DateTimeOffset? StartedAt = null,
+    DateTimeOffset? VerifyingAt = null,
+    int AttemptCount = 0,
+    DateTimeOffset? NextAttemptAt = null,
+    string? LastError = null,
+    string? LeaseOwner = null,
+    DateTimeOffset? LeaseExpiresAt = null);
 
 public sealed record IsolateResult(
     string Action,
@@ -76,4 +84,11 @@ public sealed record IsolateResult(
     string[] Gaps,
     IsolationPreviewPlan? Plan,
     string? Outcome,
-    string[] ManualRollbackSteps);
+    string[] ManualRollbackSteps,
+    DateTimeOffset? QueuedAt = null,
+    DateTimeOffset? StartedAt = null,
+    DateTimeOffset? VerifyingAt = null,
+    DateTimeOffset? CompletedAt = null,
+    int AttemptCount = 0,
+    DateTimeOffset? NextAttemptAt = null,
+    string? LastError = null);

@@ -59,6 +59,12 @@ public sealed class PostgresSerilogSink(
             return "isolation-service";
         }
 
+        if (sourceContext.Contains(".Services.IsolationOperationProcessor", StringComparison.Ordinal)
+            || sourceContext.Contains(".Services.IsolationWorker", StringComparison.Ordinal))
+        {
+            return "isolation-worker";
+        }
+
         if (sourceContext.Contains(".Services.AppServiceIsolationExecutor", StringComparison.Ordinal))
         {
             return "azure-arm";

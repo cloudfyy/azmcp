@@ -61,12 +61,14 @@ public sealed class AppServiceIsolationExecutor(
             HttpMethod.Patch,
             resourceId,
             cancellationToken);
-        if (!string.IsNullOrWhiteSpace(baselineETag)
-            && EntityTagHeaderValue.TryParse(baselineETag, out var etag))
+        if (string.IsNullOrWhiteSpace(baselineETag)
+            || !EntityTagHeaderValue.TryParse(baselineETag, out var etag))
         {
-            request.Headers.IfMatch.Add(etag);
+            throw new InvalidOperationException(
+                "The App Service isolation PATCH requires a valid ETag for an If-Match condition.");
         }
 
+        request.Headers.IfMatch.Add(etag);
         request.Content = new StringContent(
             """{"properties":{"publicNetworkAccess":"Disabled"}}""",
             Encoding.UTF8,

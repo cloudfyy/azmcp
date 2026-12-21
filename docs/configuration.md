@@ -34,6 +34,12 @@ Values shown for `appsettings.json` are the committed defaults.
 | `Isolation:PostgresUsername` | `Isolation__PostgresUsername` | empty | PostgreSQL Entra principal for the control App Service identity. |
 | `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Exact control-plane resource IDs that `isolate` must never target. Include the Automation Account, PostgreSQL server, and control App Service. |
 | `Isolation:LogToPostgres` | `Isolation__LogToPostgres` | `true` | Writes structured Serilog events to `isolation.service_logs` when isolation is enabled. |
+| `Isolation:WorkerEnabled` | `Isolation__WorkerEnabled` | `true` | Runs the PostgreSQL isolation queue worker in App Service. |
+| `Isolation:WorkerPollIntervalSeconds` | `Isolation__WorkerPollIntervalSeconds` | `2` | Delay between empty queue polls. |
+| `Isolation:WorkerLeaseDurationSeconds` | `Isolation__WorkerLeaseDurationSeconds` | `120` | PostgreSQL operation lease duration. |
+| `Isolation:WorkerMaxAttempts` | `Isolation__WorkerMaxAttempts` | `3` | Maximum bounded attempts for transient failures. |
+| `Isolation:WorkerRetryBaseSeconds` | `Isolation__WorkerRetryBaseSeconds` | `5` | Initial exponential retry delay. |
+| `Isolation:WorkerRetryMaxSeconds` | `Isolation__WorkerRetryMaxSeconds` | `60` | Maximum exponential retry delay. |
 | `Logging:LogLevel:Default` | `Logging__LogLevel__Default` | `Information` | Default log level. |
 | `Logging:LogLevel:Microsoft.AspNetCore` | `Logging__LogLevel__Microsoft.AspNetCore` | `Warning` | ASP.NET Core log level. |
 | `Logging:LogLevel:Azure` | `Logging__LogLevel__Azure` | `Warning` | Azure SDK log level. |
@@ -85,7 +91,7 @@ dotnet .\azmcp-quar.dll [server start] [--urls <binding>] [--read-only]
 | Option | Default | Description |
 | --- | --- | --- |
 | `--urls` | `http://localhost:5000` | One HTTPS origin or HTTP loopback origin, without a path other than `/`, user info, query, or fragment. |
-| `--read-only` | off | Hide `isolate` and reject direct attempts to invoke it. |
+| `--read-only` | off | Hide `isolate`, reject tool calls, and do not start the PostgreSQL worker. |
 
 Specify each option at most once. `--urls` sets the listener, whereas `Mcp__Resource` is the
 externally visible resource identifier advertised to clients.
@@ -176,6 +182,9 @@ generic hosting option, but `isolate` rejects it and it is not used by this appl
   authorization server, delegated scope, and bearer header method.
 - In App Service, rely on the .NET 10 platform runtime and HTTPS endpoint. Terminate TLS at the
   service or a trusted reverse proxy; keep any internal hop protected.
+- Enable **Always On** so the PostgreSQL BackgroundService continues polling while the site is idle.
+  Keep at least one App Service instance active. The worker uses database leases, so scaling to
+  multiple instances remains safe.
 - The committed tenant and client IDs are blank. Azure SDK retry defaults are used;
   cancellation propagates throughout tool execution. ARM clients disable automatic redirects.
 

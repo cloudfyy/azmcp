@@ -1,8 +1,9 @@
 # App Service `isolate` through MCP
 
 The `isolate` operation is hosted by the existing ASP.NET Core MCP server. It is **not** a
-second REST service: App Service runs the current executable in HTTP mode, clients call the
+second REST service: App Service runs the control application in HTTP mode, clients call the
 `/mcp` MCP endpoint, and tool discovery exposes only `isolate` when it is enabled and authorized.
+Clients do not download an executable; they configure an HTTP MCP URL and OAuth authentication.
 
 The implementation does not deploy App Service or grant Azure write permission. The repository
 contains the application integration, SQL migration, tests, and App Service-compatible
@@ -23,11 +24,12 @@ The output contains resource IDs only and no credentials.
 
 ## Safety model
 
-`isolate` uses two tool calls:
+`isolate` uses three logical phases on one MCP tool:
 
 1. `preview` resolves the target against the latest complete PostgreSQL inventory generation.
-2. `confirm` applies exactly the reviewed App Service field change after checking the original
-   ARM baseline again.
+2. `confirm` validates caller, approval, operation ID, and plan digest, then atomically queues the
+   operation without waiting for Azure.
+3. `status` reads the operation result produced by the App Service PostgreSQL Worker.
 
 The server:
 
@@ -39,9 +41,11 @@ The server:
 - records an audit preview in PostgreSQL but performs no Azure write;
 - binds confirmation to the authenticated caller, operation ID, plan digest, target, ticket, and
   baseline;
-- changes only `properties.publicNetworkAccess` from `Enabled` to `Disabled`;
-- re-reads the resource after the write and returns `verified` only when ARM reports `Disabled`;
-- does not automatically retry or roll back; unknown outcomes become `needs_reconciliation`.
+- queues no more than one operation for the same operation ID;
+- changes only `properties.publicNetworkAccess` from `Enabled` to `Disabled` in the worker;
+- re-reads the resource after the write and records `Isolated` only when ARM reports `Disabled`;
+- retries only bounded transient failures and never automatic rollback; unknown outcomes become
+  `ManualRequired`.
 
 ## Identity boundaries
 
@@ -79,13 +83,15 @@ the App Service managed identity, not an end user, owns the scoped Azure write a
 ## PostgreSQL setup
 
 Apply [`infra/postgres/001-isolation-operations.sql`](../infra/postgres/001-isolation-operations.sql)
-as the separate database administrator. Then create the control App Service Entra principal as a
-non-administrator service identity and apply the minimum grants shown in that migration.
+first and
+[`infra/postgres/002-isolation-worker.sql`](../infra/postgres/002-isolation-worker.sql)
+second as the separate database administrator. Then create the control App Service Entra principal as a
+non-administrator service identity and apply the minimum grants shown in both migrations.
 
 The control principal can read `inventory.generations` and `inventory.mappings`. It can insert
-operation records and update only `status`, `completed_at`, and `outcome` in
-`isolation.operations`. It can insert `isolation.service_logs` but has no application-level
-read or delete privilege on that table.
+operation records and update only the documented status, queue, lease, and outcome columns in
+`isolation.operations`. It can insert `isolation.service_logs` but has no application-level read
+or delete privilege on that table.
 
 ## App Service configuration
 
@@ -114,6 +120,12 @@ Isolation__ProtectedResourceIds__2=/subscriptions/<id>/resourceGroups/<rg>/provi
 Isolation__MaxInventoryAgeMinutes=60
 Isolation__PreviewLifetimeMinutes=10
 Isolation__LogToPostgres=true
+Isolation__WorkerEnabled=true
+Isolation__WorkerPollIntervalSeconds=2
+Isolation__WorkerLeaseDurationSeconds=120
+Isolation__WorkerMaxAttempts=3
+Isolation__WorkerRetryBaseSeconds=5
+Isolation__WorkerRetryMaxSeconds=60
 ```
 
 Do not put a client secret or database token in App Service settings. `HostingEnvironmentIdentity`
@@ -153,7 +165,7 @@ dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj `
 If `selectedResourceId` is omitted, a single unambiguous App Service candidate can produce a
 plan. Multiple or protected candidates require a different selection and cannot be confirmed.
 
-### Confirm
+### Confirm and queue
 
 Use only values returned by the preview:
 
@@ -169,8 +181,67 @@ Use only values returned by the preview:
 }
 ```
 
+`confirm` is idempotent for the same operation ID and plan digest. The first accepted submission
+atomically changes `PendingApproval` to `Queued`; repeated submissions return the original task
+state without another Azure write. The durable preview operation ID is the idempotency key for
+this flow, scoped to the authenticated caller by the stored `actor_id`; a separate Agent-generated
+key is not required. The Agent must persist and reuse the operation ID when retrying or resuming.
+
+When `confirmation` is omitted, Copilot clients that support MCP form elicitation receive an MRTR
+approval form bound to the operation and digest. If the client does not support elicitation, it
+returns `ApprovalRequired`; the Agent can retry with the explicit `confirmation` text above.
+
 The service rejects mismatched confirmation, caller, ticket context, digest, expired evidence,
-changed ARM baseline, or an operation already in progress or completed.
+or a tampered MRTR request state.
+
+### Status
+
+```json
+{
+  "name": "isolate",
+  "arguments": {
+    "action": "status",
+    "operationId": "<preview-operation-id>"
+  }
+}
+```
+
+The result exposes:
+
+- `PendingApproval`
+- `Queued`
+- `Running`
+- `Verifying`
+- `Isolated`
+- `Failed`
+- `ManualRequired`
+
+Querying status performs no Azure or queue write.
+
+## PostgreSQL Worker
+
+The App Service hosts a `BackgroundService` that polls PostgreSQL. It does not use Service Bus or
+Azure Queue Storage. A worker claims a ready operation with `FOR UPDATE SKIP LOCKED`, writes a
+lease owner and expiry, and increments `attempt_count` in the same transaction.
+
+The claim query serializes operations for the same `resource_id`, and a partial unique index
+prevents more than one active `Running` or `Verifying` lease for that resource. A crashed worker
+releases work automatically when its lease expires.
+
+For each claimed operation the worker reuses the same shared App Service ARM executor and
+PostgreSQL repository used by preview/status:
+
+1. Read ARM and verify that the resource still matches the preview baseline.
+2. If already `Disabled`, complete as `Isolated` without a duplicate PATCH.
+3. Set `Verifying`, PATCH only `properties.publicNetworkAccess`, and read back through ARM.
+4. Mark `Isolated` only after verified readback.
+5. Requeue a bounded set of transient errors with exponential backoff.
+6. Mark `ManualRequired` for drift, ambiguous readback, or unknown write outcome.
+7. Mark `Failed` for non-transient errors or exhausted attempts.
+
+Enable **Always On** in App Service so idle starts do not stop the worker. At least one active
+instance must be running for queued work to progress; PostgreSQL leases make multiple instances
+safe.
 
 ## Manual restore
 
@@ -208,7 +279,9 @@ Offline tests cover:
 - one PATCH only and post-write readback;
 - write-error reconciliation;
 - non-retry behavior for unknown outcomes;
+- PostgreSQL queue/lease claiming and bounded retry;
 - dedicated isolate discovery permission;
+- Copilot-compatible MRTR elicitation plus explicit-confirmation fallback;
 - Serilog source classification and safe structured-property filtering;
 - Azure China ARM token scope and ETag transmission;
 - HTTP MCP discovery and tool routing.
@@ -229,6 +302,7 @@ The `source_kind` column distinguishes:
 | --- | --- |
 | `mcp-command` | the `isolate` MCP command |
 | `isolation-service` | preview, claim, baseline, and verification orchestration |
+| `isolation-worker` | PostgreSQL queue polling, lease processing, retry, and verification |
 | `azure-arm` | App Service ARM adapter |
 | `postgres` | inventory and operation repository |
 | `mcp-framework` | Model Context Protocol handlers |

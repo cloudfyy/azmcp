@@ -82,12 +82,12 @@ public sealed class PostgresIsolationRepository(
                 operation_id, inventory_generation_id, actor_id, target, hostname, port,
                 request_path, ticket, resource_id, public_network_access_before, site_state_before,
                 baseline_etag, baseline_hash, plan_digest, status, created_at,
-                expires_at, completed_at, outcome, manual_rollback_steps
+                expires_at, completed_at, outcome, manual_rollback_steps, attempt_count
             ) VALUES (
                 @operationId, @inventoryGenerationId, @actorId, @target, @hostname, @port,
                 @requestPath, @ticket, @resourceId, @publicNetworkAccessBefore, @siteStateBefore,
                 @baselineETag, @baselineHash, @planDigest, @status, @createdAt,
-                @expiresAt, NULL, NULL, @rollbackSteps::jsonb
+                @expiresAt, NULL, NULL, @rollbackSteps::jsonb, 0
             )
             """;
         command.Parameters.AddWithValue("operationId", operation.OperationId);
@@ -127,7 +127,9 @@ public sealed class PostgresIsolationRepository(
             SELECT operation_id, inventory_generation_id, actor_id, target, hostname, port,
                    request_path, ticket, resource_id, public_network_access_before, site_state_before,
                    baseline_etag, baseline_hash, plan_digest, status, created_at,
-                   expires_at, completed_at, outcome, manual_rollback_steps::text
+                   expires_at, completed_at, outcome, manual_rollback_steps::text,
+                   queued_at, started_at, verifying_at, attempt_count, next_attempt_at,
+                   last_error, lease_owner, lease_expires_at
             FROM isolation.operations
             WHERE operation_id = @operationId
             """;
@@ -138,6 +140,273 @@ public sealed class PostgresIsolationRepository(
             return null;
         }
 
+        return ReadOperation(reader);
+    }
+
+    public async Task<bool> QueueAsync(Guid operationId, CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE isolation.operations
+            SET status = 'Queued',
+                queued_at = now(),
+                next_attempt_at = now(),
+                completed_at = NULL,
+                outcome = NULL,
+                last_error = NULL
+            WHERE operation_id = @operationId
+              AND status = 'PendingApproval'
+              AND expires_at > now()
+            RETURNING operation_id
+            """;
+        command.Parameters.AddWithValue("operationId", operationId);
+        return await command.ExecuteScalarAsync(cancellationToken) is Guid;
+    }
+
+    public async Task<bool> ExpirePreviewAsync(
+        Guid operationId,
+        string outcome,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE isolation.operations
+            SET status = 'Failed',
+                outcome = @outcome,
+                completed_at = now(),
+                last_error = @outcome
+            WHERE operation_id = @operationId
+              AND status = 'PendingApproval'
+            """;
+        command.Parameters.AddWithValue("operationId", operationId);
+        command.Parameters.AddWithValue("outcome", outcome);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    public async Task<IsolationOperation?> ClaimNextAsync(
+        string leaseOwner,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var completed = false;
+        try
+        {
+            var select = connection.CreateCommand();
+            await using (select)
+            {
+                select.Transaction = transaction;
+                select.CommandText = """
+                    SELECT operation_id, inventory_generation_id, actor_id, target, hostname, port,
+                           request_path, ticket, resource_id, public_network_access_before, site_state_before,
+                           baseline_etag, baseline_hash, plan_digest, status, created_at,
+                           expires_at, completed_at, outcome, manual_rollback_steps::text,
+                           queued_at, started_at, verifying_at, attempt_count, next_attempt_at,
+                           last_error, lease_owner, lease_expires_at
+                    FROM isolation.operations operation
+                    WHERE (
+                            (operation.status = 'Queued'
+                             AND operation.next_attempt_at <= now())
+                            OR
+                            (operation.status IN ('Running', 'Verifying')
+                             AND (operation.lease_expires_at IS NULL
+                                  OR operation.lease_expires_at <= now()))
+                          )
+                      AND NOT EXISTS (
+                            SELECT 1
+                            FROM isolation.operations active
+                            WHERE active.resource_id = operation.resource_id
+                              AND active.operation_id <> operation.operation_id
+                              AND active.status IN ('Running', 'Verifying')
+                          )
+                    ORDER BY
+                        CASE WHEN operation.status = 'Queued' THEN 1 ELSE 0 END,
+                        operation.next_attempt_at NULLS FIRST,
+                        operation.queued_at NULLS FIRST,
+                        operation.created_at,
+                        operation.operation_id
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                    """;
+                await using var reader = await select.ExecuteReaderAsync(cancellationToken);
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                    return null;
+                }
+
+                var operation = ReadOperation(reader);
+                await reader.CloseAsync();
+
+                var advisory = connection.CreateCommand();
+                await using (advisory)
+                {
+                    advisory.Transaction = transaction;
+                    advisory.CommandText = "SELECT pg_advisory_xact_lock(hashtextextended(@resourceId, 0))";
+                    advisory.Parameters.AddWithValue("resourceId", operation.ResourceId);
+                    await advisory.ExecuteScalarAsync(cancellationToken);
+                }
+
+                var active = connection.CreateCommand();
+                await using (active)
+                {
+                    active.Transaction = transaction;
+                    active.CommandText = """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM isolation.operations
+                            WHERE resource_id = @resourceId
+                              AND operation_id <> @operationId
+                              AND status IN ('Running', 'Verifying')
+                        )
+                        """;
+                    active.Parameters.AddWithValue("resourceId", operation.ResourceId);
+                    active.Parameters.AddWithValue("operationId", operation.OperationId);
+                    if ((bool)(await active.ExecuteScalarAsync(cancellationToken))!)
+                    {
+                        await transaction.RollbackAsync(cancellationToken);
+                        return null;
+                    }
+                }
+
+                var leaseExpiresAt = DateTimeOffset.UtcNow.Add(leaseDuration);
+                var update = connection.CreateCommand();
+                await using (update)
+                {
+                    update.Transaction = transaction;
+                    update.CommandText = """
+                        UPDATE isolation.operations
+                        SET status = 'Running',
+                            started_at = COALESCE(started_at, now()),
+                            verifying_at = NULL,
+                            lease_owner = @leaseOwner,
+                            lease_expires_at = @leaseExpiresAt,
+                            attempt_count = attempt_count + 1,
+                            next_attempt_at = NULL,
+                            last_error = NULL
+                        WHERE operation_id = @operationId
+                        RETURNING attempt_count
+                        """;
+                    update.Parameters.AddWithValue("leaseOwner", leaseOwner);
+                    update.Parameters.AddWithValue("leaseExpiresAt", leaseExpiresAt);
+                    update.Parameters.AddWithValue("operationId", operation.OperationId);
+                    var attemptCount = (int)(await update.ExecuteScalarAsync(cancellationToken)
+                        ?? throw new InvalidOperationException("PostgreSQL did not claim the isolation operation."));
+                    operation = operation with
+                    {
+                        Status = IsolationOperationStatus.Running,
+                        StartedAt = operation.StartedAt ?? DateTimeOffset.UtcNow,
+                        VerifyingAt = null,
+                        AttemptCount = attemptCount,
+                        NextAttemptAt = null,
+                        LastError = null,
+                        LeaseOwner = leaseOwner,
+                        LeaseExpiresAt = leaseExpiresAt
+                    };
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+                completed = true;
+                return operation;
+            }
+        }
+        catch
+        {
+            if (!completed && transaction.Connection is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+
+            throw;
+        }
+    }
+
+    public async Task<bool> BeginVerifyingAsync(
+        Guid operationId,
+        string leaseOwner,
+        DateTimeOffset leaseExpiresAt,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE isolation.operations
+            SET status = 'Verifying',
+                verifying_at = now(),
+                lease_expires_at = @leaseExpiresAt
+            WHERE operation_id = @operationId
+              AND status = 'Running'
+              AND lease_owner = @leaseOwner
+            """;
+        command.Parameters.AddWithValue("operationId", operationId);
+        command.Parameters.AddWithValue("leaseOwner", leaseOwner);
+        command.Parameters.AddWithValue("leaseExpiresAt", leaseExpiresAt);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    public async Task<bool> CompleteAsync(
+        Guid operationId,
+        string leaseOwner,
+        string status,
+        string outcome,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE isolation.operations
+            SET status = @status,
+                outcome = @outcome,
+                completed_at = now(),
+                last_error = CASE WHEN @status IN ('Failed', 'ManualRequired') THEN @outcome ELSE NULL END,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                next_attempt_at = NULL
+            WHERE operation_id = @operationId
+              AND status IN ('Running', 'Verifying')
+              AND lease_owner = @leaseOwner
+            """;
+        command.Parameters.AddWithValue("operationId", operationId);
+        command.Parameters.AddWithValue("leaseOwner", leaseOwner);
+        command.Parameters.AddWithValue("status", status);
+        command.Parameters.AddWithValue("outcome", outcome);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    public async Task<bool> RequeueAsync(
+        Guid operationId,
+        string leaseOwner,
+        DateTimeOffset nextAttemptAt,
+        string lastError,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE isolation.operations
+            SET status = 'Queued',
+                outcome = NULL,
+                next_attempt_at = @nextAttemptAt,
+                last_error = @lastError,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                verifying_at = NULL
+            WHERE operation_id = @operationId
+              AND status IN ('Running', 'Verifying')
+              AND lease_owner = @leaseOwner
+            """;
+        command.Parameters.AddWithValue("operationId", operationId);
+        command.Parameters.AddWithValue("leaseOwner", leaseOwner);
+        command.Parameters.AddWithValue("nextAttemptAt", nextAttemptAt);
+        command.Parameters.AddWithValue("lastError", lastError);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    private static IsolationOperation ReadOperation(NpgsqlDataReader reader)
+    {
         var rollbackJson = reader.GetString(19);
         var rollbackSteps = JsonSerializer.Deserialize(rollbackJson, AzmcpJsonContext.Default.StringArray)
             ?? throw new InvalidOperationException("Stored manual rollback steps are invalid.");
@@ -161,47 +430,14 @@ public sealed class PostgresIsolationRepository(
             reader.GetFieldValue<DateTimeOffset>(16),
             reader.IsDBNull(17) ? null : reader.GetFieldValue<DateTimeOffset>(17),
             reader.IsDBNull(18) ? null : reader.GetString(18),
-            rollbackSteps);
+            rollbackSteps,
+            reader.IsDBNull(20) ? null : reader.GetFieldValue<DateTimeOffset>(20),
+            reader.IsDBNull(21) ? null : reader.GetFieldValue<DateTimeOffset>(21),
+            reader.IsDBNull(22) ? null : reader.GetFieldValue<DateTimeOffset>(22),
+            reader.GetInt32(23),
+            reader.IsDBNull(24) ? null : reader.GetFieldValue<DateTimeOffset>(24),
+            reader.IsDBNull(25) ? null : reader.GetString(25),
+            reader.IsDBNull(26) ? null : reader.GetString(26),
+            reader.IsDBNull(27) ? null : reader.GetFieldValue<DateTimeOffset>(27));
     }
-
-    public async Task<bool> ClaimPreviewAsync(Guid operationId, CancellationToken cancellationToken)
-    {
-        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            UPDATE isolation.operations
-            SET status = 'applying'
-            WHERE operation_id = @operationId
-              AND status = 'preview'
-              AND expires_at > now()
-            RETURNING operation_id
-            """;
-        command.Parameters.AddWithValue("operationId", operationId);
-        return await command.ExecuteScalarAsync(cancellationToken) is Guid;
-    }
-
-    public async Task RecordOutcomeAsync(
-        Guid operationId,
-        string status,
-        string outcome,
-        CancellationToken cancellationToken)
-    {
-        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            UPDATE isolation.operations
-            SET status = @status, outcome = @outcome, completed_at = now()
-            WHERE operation_id = @operationId
-              AND status IN ('preview', 'applying')
-            """;
-        command.Parameters.AddWithValue("operationId", operationId);
-        command.Parameters.AddWithValue("status", status);
-        command.Parameters.AddWithValue("outcome", outcome);
-        var updated = await command.ExecuteNonQueryAsync(cancellationToken);
-        if (updated != 1)
-        {
-            throw new InvalidOperationException("The isolation operation could not be transitioned.");
-        }
-    }
-
 }

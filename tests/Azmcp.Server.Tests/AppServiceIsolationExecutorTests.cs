@@ -79,6 +79,26 @@ public sealed class AppServiceIsolationExecutorTests
         Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task DisableRejectsMissingEtagBeforeSendingPatch()
+    {
+        var sent = false;
+        using var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            sent = true;
+            return Task.FromResult(Response(HttpStatusCode.OK, "{}"));
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            executor.DisablePublicNetworkAsync(
+                ResourceId,
+                null,
+                TestContext.Current.CancellationToken));
+        Assert.False(sent);
+    }
+
     private static AppServiceIsolationExecutor CreateExecutor(
         HttpClient client,
         List<string>? scopes = null)

@@ -15,6 +15,7 @@ an authenticated HTTP endpoint hosted by the Windows App Service.
    are configured.
 
 No local executable is launched by VS Code in this mode.
+The client does not need to download the server DLL or EXE.
 
 ## HTTP MCP configuration
 
@@ -55,11 +56,22 @@ Confirm the response does not change Azure:
 - protected Automation Account, PostgreSQL, and control App Service candidates cannot be selected;
 - the response includes an operation ID, plan digest, expiry, baseline, and manual restore steps.
 
-## Confirm only with approval
+## Confirm through Elicitation or explicit fallback
 
-`confirm` is a real Azure write. Supply exactly the operation ID, digest, and confirmation text
-returned by preview only after the change has been approved. Do not retry automatically if the
-outcome is unknown.
+Copilot clients support form Elicitation. Call `confirm` with only the operation ID and plan digest;
+the Copilot UI can render the bound approval form. Accepting it queues the PostgreSQL worker task.
+Declining or canceling does not queue.
+
+If the client does not support MRTR/Elicitation, the call returns `ApprovalRequired`. Supply the
+exact operation ID, digest, and `APPROVE ...` text returned by preview only after separate approval.
+
+`confirm` is idempotent. Reusing the same operation returns the original `Queued`, `Running`, or
+terminal status.
+
+## Observe the worker
+
+Call the same `isolate` tool with `action=status` and the operation ID. Polling is read-only and
+does not rerun the Azure write. Do not automatically retry an operation in `ManualRequired`.
 
 ## Troubleshooting
 

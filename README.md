@@ -66,6 +66,8 @@ An MCP HTTP client connects to:
 https://<control-app>.azurewebsites.cn/mcp
 ```
 
+The client configures this URL and completes OAuth. It does not download or start a local EXE.
+
 For a local authenticated listener, the server also accepts `--urls`:
 
 ```powershell
@@ -73,5 +75,5 @@ dotnet .\.work\publish\azmcp-quar.dll --urls https://localhost:5001
 ```
 
 The only exposed MCP tool is `isolate`. It is hidden unless isolation is enabled and the caller
-has the dedicated isolation permission. Preview and confirm are intentionally separate; see
-[the two-stage contract](docs/isolation-mcp.md#mcp-calls).
+has the dedicated isolation permission. Preview, approval/queue, status, and MRTR elicitation are
+described in [the operation contract](docs/isolation-mcp.md#mcp-calls).

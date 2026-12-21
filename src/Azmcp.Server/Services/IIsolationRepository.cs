@@ -10,11 +10,35 @@ public interface IIsolationRepository
 
     Task<IsolationOperation?> GetOperationAsync(Guid operationId, CancellationToken cancellationToken);
 
-    Task<bool> ClaimPreviewAsync(Guid operationId, CancellationToken cancellationToken);
+    Task<bool> QueueAsync(Guid operationId, CancellationToken cancellationToken);
 
-    Task RecordOutcomeAsync(
+    Task<bool> ExpirePreviewAsync(
         Guid operationId,
+        string outcome,
+        CancellationToken cancellationToken);
+
+    Task<IsolationOperation?> ClaimNextAsync(
+        string leaseOwner,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken);
+
+    Task<bool> BeginVerifyingAsync(
+        Guid operationId,
+        string leaseOwner,
+        DateTimeOffset leaseExpiresAt,
+        CancellationToken cancellationToken);
+
+    Task<bool> CompleteAsync(
+        Guid operationId,
+        string leaseOwner,
         string status,
         string outcome,
+        CancellationToken cancellationToken);
+
+    Task<bool> RequeueAsync(
+        Guid operationId,
+        string leaseOwner,
+        DateTimeOffset nextAttemptAt,
+        string lastError,
         CancellationToken cancellationToken);
 }

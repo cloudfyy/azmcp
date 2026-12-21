@@ -13,7 +13,13 @@ public sealed record IsolationSettings(
     TimeSpan MaxInventoryAge,
     TimeSpan PreviewLifetime,
     string[] ProtectedResourceIds,
-    bool LogToPostgres = true)
+    bool LogToPostgres = true,
+    bool WorkerEnabled = true,
+    int WorkerPollIntervalSeconds = 2,
+    int WorkerLeaseDurationSeconds = 120,
+    int WorkerMaxAttempts = 3,
+    int WorkerRetryBaseSeconds = 5,
+    int WorkerRetryMaxSeconds = 60)
 {
     private static readonly Regex ApiVersionPattern =
         new(@"^\d{4}-\d{2}-\d{2}(-preview)?$", RegexOptions.CultureInvariant);
@@ -46,7 +52,13 @@ public sealed record IsolationSettings(
             TimeSpan.FromMinutes(maxAgeMinutes),
             TimeSpan.FromMinutes(previewMinutes),
             protectedResources,
-            ReadBoolean(configuration, "Isolation:LogToPostgres", true));
+            ReadBoolean(configuration, "Isolation:LogToPostgres", true),
+            ReadBoolean(configuration, "Isolation:WorkerEnabled", true),
+            ReadPositiveInt(configuration, "Isolation:WorkerPollIntervalSeconds", 2),
+            ReadPositiveInt(configuration, "Isolation:WorkerLeaseDurationSeconds", 120),
+            ReadPositiveInt(configuration, "Isolation:WorkerMaxAttempts", 3),
+            ReadPositiveInt(configuration, "Isolation:WorkerRetryBaseSeconds", 5),
+            ReadPositiveInt(configuration, "Isolation:WorkerRetryMaxSeconds", 60));
         settings.Validate(configuration["AzureAuth:Strategy"]);
         return settings;
     }
@@ -96,6 +108,12 @@ public sealed record IsolationSettings(
         if (!ApiVersionPattern.IsMatch(ArmApiVersion))
         {
             throw new ToolInputException("Isolation:ArmApiVersion must be an Azure ARM date version.");
+        }
+
+        if (WorkerRetryBaseSeconds > WorkerRetryMaxSeconds)
+        {
+            throw new ToolInputException(
+                "Isolation:WorkerRetryBaseSeconds must not exceed Isolation:WorkerRetryMaxSeconds.");
         }
     }
 

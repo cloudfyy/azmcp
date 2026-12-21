@@ -7,6 +7,7 @@ using Azmcp.Server.Models;
 using Azmcp.Server.Services;
 using Azure;
 using Azure.Identity;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Npgsql;
@@ -25,11 +26,12 @@ public sealed class IsolateCommand(
     public ValueTask<CallToolResult> CallToolAsync(
         RequestContext<CallToolRequestParams> request,
         CancellationToken cancellationToken) =>
-        new(ExecuteAsync(request.Params, cancellationToken));
+        new(ExecuteAsync(request.Params, cancellationToken, request.Server));
 
     public async Task<CallToolResult> ExecuteAsync(
         CallToolRequestParams? request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        McpServer? server = null)
     {
         var invocationId = Guid.NewGuid();
         var started = Stopwatch.GetTimestamp();
@@ -54,7 +56,68 @@ public sealed class IsolateCommand(
 
             var arguments = IsolateOptions.Parse(request.Arguments);
             var actorId = callerContext.GetRequiredCallerId();
+            var mrtrDecision = TryResolveMrtrApproval(request!, arguments);
+            if (mrtrDecision == ElicitationDecision.Accepted)
+            {
+                arguments = arguments with
+                {
+                    Confirmation = ExpectedConfirmation(
+                        arguments.OperationId!.Value,
+                        arguments.PlanDigest!)
+                };
+            }
+
             var result = await service.ExecuteAsync(arguments, actorId, cancellationToken);
+            if (arguments.Action == "confirm"
+                && mrtrDecision != ElicitationDecision.Accepted
+                && arguments.Confirmation is null
+                && result.Status == "ApprovalRequired")
+            {
+                var elicitation = mrtrDecision;
+                var clientSupportsForm = server?.ClientCapabilities?.Elicitation?.Form is not null;
+                if (elicitation == ElicitationDecision.Unavailable
+                    && server?.IsMrtrSupported == true
+                    && clientSupportsForm)
+                {
+                    throw CreateMrtrApprovalRequest(result);
+                }
+
+                if (elicitation == ElicitationDecision.Unavailable
+                    && server?.IsMrtrSupported != true
+                    && clientSupportsForm
+                    && server is not null)
+                {
+                    elicitation = await TryElicitApprovalAsync(
+                        server,
+                        result,
+                        cancellationToken);
+                }
+
+                if (elicitation == ElicitationDecision.Accepted)
+                {
+                    arguments = arguments with
+                    {
+                        Confirmation = GetExpectedConfirmation(result)
+                    };
+                    result = await service.ExecuteAsync(arguments, actorId, cancellationToken);
+                }
+                else if (elicitation == ElicitationDecision.Declined)
+                {
+                    result = result with
+                    {
+                        Status = "ApprovalDeclined",
+                        Outcome = "The user declined the isolation approval; the operation was not queued."
+                    };
+                }
+                else if (elicitation == ElicitationDecision.Cancelled)
+                {
+                    result = result with
+                    {
+                        Status = "ApprovalCancelled",
+                        Outcome = "The approval prompt was cancelled; the operation was not queued."
+                    };
+                }
+            }
             var content = JsonSerializer.SerializeToElement(
                 result,
                 AzmcpJsonContext.Default.IsolateResult);
@@ -68,6 +131,10 @@ public sealed class IsolateCommand(
                 StructuredContent = content,
                 IsError = false
             };
+        }
+        catch (InputRequiredException)
+        {
+            throw;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -98,6 +165,145 @@ public sealed class IsolateCommand(
         }
     }
 
+    private static InputRequiredException CreateMrtrApprovalRequest(IsolateResult result)
+    {
+        var request = CreateElicitationRequest(result);
+        return new InputRequiredException(
+            new Dictionary<string, InputRequest>
+            {
+                ["approval"] = InputRequest.ForElicitation(request)
+            },
+            CreateRequestState(result));
+    }
+
+    private static ElicitationDecision TryResolveMrtrApproval(
+        CallToolRequestParams request,
+        IsolateOptions options)
+    {
+        if (options.Action != "confirm"
+            || (request.RequestState is null && request.InputResponses is null))
+        {
+            return ElicitationDecision.Unavailable;
+        }
+
+        var expectedState = CreateRequestState(options.OperationId!.Value, options.PlanDigest!);
+        if (request.RequestState is not string state
+            || !state.Equals(expectedState, StringComparison.Ordinal)
+            || request.InputResponses is null
+            || !request.InputResponses.TryGetValue("approval", out var inputResponse))
+        {
+            throw new ToolInputException("The MRTR approval response does not match the requested operation.", 409);
+        }
+
+        var response = inputResponse.Deserialize(InputResponse.ElicitResultJsonTypeInfo);
+        if (response is null)
+        {
+            return ElicitationDecision.Unavailable;
+        }
+
+        if (!response.IsAccepted)
+        {
+            return response.Action == "decline"
+                ? ElicitationDecision.Declined
+                : ElicitationDecision.Cancelled;
+        }
+
+        return response.Content is not null
+            && response.Content.TryGetValue("approve", out var approved)
+            && approved.ValueKind == JsonValueKind.True
+                ? ElicitationDecision.Accepted
+                : ElicitationDecision.Declined;
+    }
+
+    private static string CreateRequestState(IsolateResult result)
+    {
+        var plan = result.Plan
+            ?? throw new InvalidOperationException("ApprovalRequired must include the preview plan.");
+        return CreateRequestState(plan.OperationId, plan.PlanDigest);
+    }
+
+    private static string CreateRequestState(Guid operationId, string planDigest) =>
+        $"{operationId:D}|{planDigest}";
+
+    private static async Task<ElicitationDecision> TryElicitApprovalAsync(
+        McpServer server,
+        IsolateResult result,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await server.ElicitAsync(
+                CreateElicitationRequest(result),
+                cancellationToken);
+            if (!response.IsAccepted)
+            {
+                return response.Action == "decline"
+                    ? ElicitationDecision.Declined
+                    : ElicitationDecision.Cancelled;
+            }
+
+            return response.Content is not null
+                && response.Content.TryGetValue("approve", out var approved)
+                && approved.ValueKind == JsonValueKind.True
+                    ? ElicitationDecision.Accepted
+                    : ElicitationDecision.Declined;
+        }
+        catch (InvalidOperationException)
+        {
+            return ElicitationDecision.Unavailable;
+        }
+        catch (McpException)
+        {
+            return ElicitationDecision.Unavailable;
+        }
+    }
+
+    private static ElicitRequestParams CreateElicitationRequest(IsolateResult result)
+    {
+        var plan = result.Plan
+            ?? throw new InvalidOperationException("ApprovalRequired must include the preview plan.");
+        return new ElicitRequestParams
+        {
+            Mode = "form",
+            Message =
+                $"Approve isolation for operation {plan.OperationId:D}? " +
+                $"Target: {plan.ResourceId}. Change: {plan.Field} {plan.CurrentValue} -> {plan.ProposedValue}. " +
+                $"Plan digest: {plan.PlanDigest}. No rollback will be executed automatically.",
+            RequestedSchema = new ElicitRequestParams.RequestSchema
+            {
+                Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
+                {
+                    ["approve"] = new ElicitRequestParams.BooleanSchema
+                    {
+                        Title = "Approve isolation",
+                        Description =
+                            "Approve this exact operation, resource, and plan digest.",
+                        Default = false
+                    }
+                },
+                Required = ["approve"]
+            }
+        };
+    }
+
+    private static string GetExpectedConfirmation(IsolateResult result)
+    {
+        var plan = result.Plan
+            ?? throw new InvalidOperationException("ApprovalRequired must include the preview plan.");
+        return ExpectedConfirmation(plan.OperationId, plan.PlanDigest);
+    }
+
+    private static string ExpectedConfirmation(Guid operationId, string planDigest) =>
+        $"APPROVE {operationId:D} {planDigest}";
+
+    private enum ElicitationDecision
+    {
+        Accepted,
+        Declined,
+        Cancelled,
+        Unavailable
+    }
+
     public static Tool CreateToolDefinition() => new()
     {
         Name = ToolName,
@@ -106,18 +312,20 @@ public sealed class IsolateCommand(
             A preview performs no Azure writes, records an audit preview in PostgreSQL, checks the
             latest complete inventory generation, and returns candidates plus a short-lived plan
             digest and manual restore instructions.
-            Confirm requires the exact operation ID, plan digest, and confirmation text returned by
-            preview. The service rechecks the fresh ARM baseline before setting only
-            properties.publicNetworkAccess to Disabled, then verifies it with ARM readback.
-            It never executes rollback. Drift, ambiguity, stale evidence, or an unknown result requires
-            reconciliation of the original operation instead of a retry.
+            Confirm requires the exact operation ID and plan digest. When the client does not provide
+            the confirmation text, the server returns ApprovalRequired for elicitation or explicit
+            confirmation fallback. A confirmed operation is queued in PostgreSQL and processed
+            asynchronously by the App Service worker. Use action=status with the original operation ID
+            to observe PendingApproval, Queued, Running, Verifying, Isolated, Failed, or ManualRequired.
+            The worker rechecks the ARM baseline before setting only properties.publicNetworkAccess
+            to Disabled, then verifies it with ARM readback. It never executes rollback.
             """,
         Annotations = new ToolAnnotations
         {
-            Title = "Preview or Confirm Azure App Service Isolation",
+            Title = "Preview, Queue, or Query Azure App Service Isolation",
             ReadOnlyHint = false,
             DestructiveHint = true,
-            IdempotentHint = false,
+            IdempotentHint = true,
             OpenWorldHint = true
         },
         InputSchema = JsonSerializer.Deserialize(
@@ -181,10 +389,23 @@ public sealed class IsolateCommand(
                     },
                     "confirmation": {
                       "type": "string",
-                      "description": "Exact APPROVE text returned by preview."
+                      "description": "Exact APPROVE text returned by preview. Omit to request MCP elicitation or receive the explicit-confirmation fallback."
                     }
                   },
-                  "required": ["action", "operationId", "planDigest", "confirmation"],
+                  "required": ["action", "operationId", "planDigest"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "action": { "const": "status" },
+                    "operationId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "description": "Operation ID returned by preview or confirm."
+                    }
+                  },
+                  "required": ["action", "operationId"],
                   "additionalProperties": false
                 }
               ]
@@ -200,7 +421,6 @@ public sealed class IsolateCommand(
         exception switch
         {
             ToolInputException input => new(input.Status, input.Message),
-            IsolationWriteException write => new(write.Status, write.Message),
             ArmRequestException arm => new(
                 arm.Status switch
                 {

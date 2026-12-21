@@ -12,6 +12,8 @@
   logging with source-kind classification.
 - Added framework-dependent Windows App Service packaging.
 - Added offline HTTP protocol, isolation safety, ARM transport, and logging tests.
+- Added PostgreSQL-backed asynchronous isolation operations with App Service leases, bounded
+  retries, status queries, MRTR Elicitation approval, and explicit confirmation fallback.
 
 ### Removed
 

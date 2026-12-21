@@ -36,6 +36,30 @@ public sealed class IsolateOptionsTests
         Assert.Equal(64, options.PlanDigest!.Length);
     }
 
+    [Fact]
+    public void ConfirmCanOmitConfirmationForElicitation()
+    {
+        var options = Parse(
+            $$"""
+            {"action":"confirm","operationId":"{{Guid.NewGuid():D}}",
+             "planDigest":"{{new string('a', 64)}}"}
+            """);
+
+        Assert.Null(options.Confirmation);
+    }
+
+    [Fact]
+    public void StatusAcceptsOnlyOperationId()
+    {
+        var operationId = Guid.NewGuid();
+        var options = Parse($$"""
+            {"action":"status","operationId":"{{operationId:D}}"}
+            """);
+
+        Assert.Equal("status", options.Action);
+        Assert.Equal(operationId, options.OperationId);
+    }
+
     [Theory]
     [InlineData("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42","operationId":"x"}""")]
     [InlineData("""{"action":"confirm","operationId":"11111111-1111-1111-1111-111111111111","planDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","confirmation":"APPROVE","target":"20.10.20.30"}""")]
@@ -43,6 +67,7 @@ public sealed class IsolateOptionsTests
     [InlineData("""{"action":"preview","target":"20.10.20.30","port":0,"ticket":"INC-42"}""")]
     [InlineData("""{"action":"preview","target":"20.10.20.30","path":"admin","ticket":"INC-42"}""")]
     [InlineData("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42","unexpected":true}""")]
+    [InlineData("""{"action":"status","operationId":"11111111-1111-1111-1111-111111111111","planDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""")]
     public void InvalidPhaseOrInputIsRejected(string json) =>
         Assert.Throws<ToolInputException>(() => Parse(json));
 
