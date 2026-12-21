@@ -337,8 +337,10 @@ public sealed class IsolationOperationProcessorTests
     private static AppServiceBaseline Baseline(
         string publicNetworkAccess = "Enabled",
         string state = "Running",
-        string hash = BaselineHash) => new(
+        string hash = BaselineHash,
+        string kind = "app") => new(
         ResourceId,
+        kind,
         publicNetworkAccess,
         state,
         "\"baseline-etag\"",

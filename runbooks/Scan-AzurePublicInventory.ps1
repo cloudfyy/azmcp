@@ -367,7 +367,7 @@ $script:Queries = [ordered]@{
     PublicIps = @'
 Resources
 | where type in~ ('microsoft.network/publicipaddresses', 'microsoft.network/publicipprefixes')
-| project id, name, type, location, resourceGroup, subscriptionId,
+| project id, name, type, kind, location, resourceGroup, subscriptionId,
     ipAddress = tostring(properties.ipAddress),
     prefix = tostring(properties.ipPrefix),
     allocatedAddresses = properties.publicIPAddresses,
@@ -509,6 +509,24 @@ function Add-Candidate {
             })) {
         $existing.Add($Candidate)
     }
+}
+
+function Get-EndpointEvidenceSource {
+    param(
+        [object] $Endpoint,
+        [string] $EvidenceKind
+    )
+
+    $prefix = 'arg'
+    if ([string] $Endpoint.type -ieq 'microsoft.web/sites') {
+        $prefix = if ([string] $Endpoint.kind -match '(?i)\bfunctionapp\b') {
+            'arg-function-app'
+        }
+        else {
+            'arg-web-app'
+        }
+    }
+    "$prefix-$EvidenceKind"
 }
 
 function Resolve-InventoryHostName {
@@ -908,7 +926,10 @@ function Invoke-InventoryScan {
                         -ResourceName $candidate.ResourceName `
                         -IpAddress $null -HostName $hostName `
                         -IngressPath $candidate.IngressPath `
-                        -EvidenceSource 'arg-endpoint-hostname' -ObservedAt $observedAt
+                        -EvidenceSource (Get-EndpointEvidenceSource `
+                            -Endpoint $endpoint `
+                            -EvidenceKind 'endpoint-hostname') `
+                        -ObservedAt $observedAt
                 }
             }
         }
@@ -930,7 +951,10 @@ function Invoke-InventoryScan {
                 -IpAddress $ip `
                 -HostName ($hosts | Select-Object -First 1) `
                 -IngressPath 'ResourceGraph.platformIpValues' `
-                -EvidenceSource 'arg-platform-ip' -ObservedAt $observedAt
+                -EvidenceSource (Get-EndpointEvidenceSource `
+                    -Endpoint $endpoint `
+                    -EvidenceKind 'platform-ip') `
+                -ObservedAt $observedAt
         }
         if ($hosts.Count -gt 0 -or $platformIps.Count -gt 0) {
             $endpointCount++
@@ -1137,6 +1161,14 @@ function Invoke-RunbookSelfTest {
         -ResourceType 'type/a' -ResourceName 'a' -IpAddress '20.0.0.1' -HostName $null `
         -IngressPath 'source.a' -EvidenceSource 'arg' -ObservedAt $now
     Assert-RunbookCondition ($index.Count -eq 2) 'the same IP should retain multiple resource candidates without duplicate evidence.'
+    $functionEndpoint = [PSCustomObject]@{
+        type = 'microsoft.web/sites'
+        kind = 'functionapp,linux'
+    }
+    Assert-RunbookCondition (
+        (Get-EndpointEvidenceSource -Endpoint $functionEndpoint -EvidenceKind 'endpoint-hostname') -eq
+        'arg-function-app-endpoint-hostname'
+    ) 'Function App evidence should be explicitly classified.'
     Write-Output 'Runbook self-tests passed.'
 }
 

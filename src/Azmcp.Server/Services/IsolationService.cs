@@ -73,7 +73,7 @@ public sealed class IsolationService(
         if (!selected.Supported)
         {
             throw new ToolInputException(
-                "The selected candidate is protected control infrastructure or is not a supported App Service site.",
+                "The selected candidate is protected control infrastructure or is not a supported Web App or Function App site.",
                 403);
         }
 
@@ -356,7 +356,7 @@ public sealed class IsolationService(
             {
                 var resourceId = group.Key;
                 var protectedResource = settings.IsProtectedResource(resourceId);
-                var supported = AzureResourceId.TryValidateAppServiceSite(resourceId)
+                var supported = AzureResourceId.TryValidateWebSite(resourceId)
                     && !protectedResource;
                 return new IsolationCandidate(
                     resourceId,

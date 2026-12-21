@@ -9,9 +9,12 @@ public static partial class AzureResourceId
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AppServiceSitePattern();
 
-    public static bool TryValidateAppServiceSite(string value) =>
+    public static bool TryValidateWebSite(string value) =>
         !string.IsNullOrWhiteSpace(value)
         && AppServiceSitePattern().IsMatch(value.TrimEnd('/'));
+
+    public static bool TryValidateAppServiceSite(string value) =>
+        TryValidateWebSite(value);
 
     public static bool TryValidateArmResource(string value)
     {

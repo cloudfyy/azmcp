@@ -26,7 +26,7 @@ public sealed class AppServiceIsolationExecutorTests
             Assert.Equal("2024-04-01", request.RequestUri?.Query.TrimStart('?').Split('=')[1]);
             var response = Response(
                 HttpStatusCode.OK,
-                $"{{\"id\":\"{ResourceId}\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\"}}}}");
+                $"{{\"id\":\"{ResourceId}\",\"kind\":\"app\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\"}}}}");
             response.Headers.ETag = new EntityTagHeaderValue("\"123\"");
             return Task.FromResult(response);
         });
@@ -38,10 +38,57 @@ public sealed class AppServiceIsolationExecutorTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal("Enabled", baseline.PublicNetworkAccess);
+        Assert.Equal("app", baseline.Kind);
         Assert.Equal("Running", baseline.State);
         Assert.Equal("\"123\"", baseline.ETag);
         Assert.Contains("https://management.chinacloudapi.cn//.default", scopes);
         Assert.Equal(64, baseline.Hash.Length);
+    }
+
+    [Fact]
+    public async Task FunctionAppKindIsCapturedInBaseline()
+    {
+        var functionId = ResourceId.Replace("app-test", "func-test", StringComparison.Ordinal);
+        using var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var response = Response(
+                HttpStatusCode.OK,
+                $"{{\"id\":\"{functionId}\",\"kind\":\"functionapp,windows\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\"}}}}");
+            response.Headers.ETag = new EntityTagHeaderValue("\"function-etag\"");
+            return Task.FromResult(response);
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        var baseline = await executor.ReadBaselineAsync(
+            functionId,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("functionapp,windows", baseline.Kind);
+        Assert.Equal("\"function-etag\"", baseline.ETag);
+    }
+
+    [Fact]
+    public async Task FunctionAppUsesConditionalPatch()
+    {
+        var functionId = ResourceId.Replace("app-test", "func-test", StringComparison.Ordinal);
+        using var handler = new StubHttpMessageHandler(async (request, cancellationToken) =>
+        {
+            Assert.Equal(HttpMethod.Patch, request.Method);
+            Assert.Equal("\"function-etag\"", Assert.Single(request.Headers.IfMatch).Tag);
+            Assert.Contains($"/{functionId.TrimStart('/')}", request.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+            var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            Assert.Equal("""{"properties":{"publicNetworkAccess":"Disabled"}}""", body);
+            return Response(HttpStatusCode.OK, "{}");
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        await executor.DisablePublicNetworkAsync(
+            functionId,
+            "\"function-etag\"",
+            TestContext.Current.CancellationToken);
     }
 
     [Fact]

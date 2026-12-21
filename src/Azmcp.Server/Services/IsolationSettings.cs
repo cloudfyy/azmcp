@@ -102,7 +102,7 @@ public sealed record IsolationSettings(
                 id.Contains("/providers/microsoft.automation/automationaccounts/", StringComparison.OrdinalIgnoreCase))
             || !ProtectedResourceIds.Any(id =>
                 id.Contains("/providers/microsoft.dbforpostgresql/flexibleservers/", StringComparison.OrdinalIgnoreCase))
-            || !ProtectedResourceIds.Any(AzureResourceId.TryValidateAppServiceSite))
+            || !ProtectedResourceIds.Any(AzureResourceId.TryValidateWebSite))
         {
             throw new ToolInputException(
                 "Isolation protected resources must include the Automation Account, PostgreSQL Flexible Server, and control App Service.");

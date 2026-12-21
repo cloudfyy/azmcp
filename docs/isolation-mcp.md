@@ -34,6 +34,8 @@ The output contains resource IDs only and no credentials.
 The server:
 
 - publishes a plan only for an inventory-confirmed `Microsoft.Web/sites` target;
+- supports both Azure Web Apps and top-level Function Apps because both use
+  `Microsoft.Web/sites`; the ARM baseline `kind` identifies the workload;
 - rejects the protected Automation Account, PostgreSQL server, and control App Service;
 - requires explicit selection when an IP or hostname maps to multiple resources;
 - rejects stale inventory;
@@ -162,8 +164,13 @@ dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj `
 }
 ```
 
-If `selectedResourceId` is omitted, a single unambiguous App Service candidate can produce a
-plan. Multiple or protected candidates require a different selection and cannot be confirmed.
+If `selectedResourceId` is omitted, a single unambiguous Web App or Function App candidate can
+produce a plan. Multiple or protected candidates require a different selection and cannot be
+confirmed. Deployment slots (`Microsoft.Web/sites/slots`) are intentionally not supported by the
+current isolator.
+
+For a deployable optional Function App target, see
+[Function App target infrastructure](function-app-target.md).
 
 ### Confirm and queue
 

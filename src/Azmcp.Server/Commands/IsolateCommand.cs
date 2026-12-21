@@ -308,7 +308,7 @@ public sealed class IsolateCommand(
     {
         Name = ToolName,
         Description = """
-            Previews or confirms isolation of an inventory-confirmed Azure App Service target.
+            Previews or confirms isolation of an inventory-confirmed Azure Web App or Function App target.
             A preview performs no Azure writes, records an audit preview in PostgreSQL, checks the
             latest complete inventory generation, and returns candidates plus a short-lived plan
             digest and manual restore instructions.
@@ -322,7 +322,7 @@ public sealed class IsolateCommand(
             """,
         Annotations = new ToolAnnotations
         {
-            Title = "Preview, Queue, or Query Azure App Service Isolation",
+            Title = "Preview, Queue, or Query Azure Web and Function App Isolation",
             ReadOnlyHint = false,
             DestructiveHint = true,
             IdempotentHint = true,
@@ -366,7 +366,7 @@ public sealed class IsolateCommand(
                     },
                     "selectedResourceId": {
                       "type": "string",
-                      "description": "Exact App Service site resource ID selected from the returned candidates."
+                      "description": "Exact Microsoft.Web/sites Web App or Function App resource ID selected from the returned candidates."
                     }
                   },
                   "required": ["action", "target", "ticket"],

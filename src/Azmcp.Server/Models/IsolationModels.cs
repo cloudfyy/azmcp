@@ -26,6 +26,7 @@ public sealed record IsolationCandidate(
 
 public sealed record AppServiceBaseline(
     string ResourceId,
+    string Kind,
     string PublicNetworkAccess,
     string State,
     string? ETag,

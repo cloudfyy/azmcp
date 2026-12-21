@@ -14,6 +14,8 @@ public sealed class IsolationServiceTests
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test";
     private const string SecondResourceId =
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test-two";
+    private const string FunctionResourceId =
+        "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/func-test";
     private const string ControlAppResourceId =
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control";
     private const string AutomationResourceId =
@@ -149,6 +151,28 @@ public sealed class IsolationServiceTests
             step => step.StartsWith("az rest --method patch", StringComparison.Ordinal));
         await executor.DidNotReceiveWithAnyArgs()
             .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task FunctionAppIsAcceptedAsSupportedWebSiteTarget()
+    {
+        var (service, repository, executor) = CreateService();
+        repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
+            .Returns(Lookup(FunctionResourceId));
+        executor.ReadBaselineAsync(
+                Arg.Is<string>(id => id == FunctionResourceId.ToLowerInvariant()),
+                Arg.Any<CancellationToken>())
+            .Returns(Baseline(
+                resourceId: FunctionResourceId,
+                kind: "functionapp,windows"));
+
+        var result = await service.ExecuteAsync(
+            Preview(),
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("ready-for-confirmation", result.Status);
+        Assert.Equal(FunctionResourceId.ToLowerInvariant(), result.Plan!.ResourceId);
     }
 
     [Fact]
@@ -402,8 +426,11 @@ public sealed class IsolationServiceTests
     private static AppServiceBaseline Baseline(
         string publicNetworkAccess = "Enabled",
         string state = "Running",
-        string hash = BaselineHash) => new(
-        FirstResourceId,
+        string hash = BaselineHash,
+        string resourceId = FirstResourceId,
+        string kind = "app") => new(
+        resourceId,
+        kind,
         publicNetworkAccess,
         state,
         "\"baseline-etag\"",

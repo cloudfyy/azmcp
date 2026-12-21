@@ -31,16 +31,21 @@ public sealed class AppServiceIsolationExecutor(
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
         var properties = document.RootElement.GetProperty("properties");
+        var kind = document.RootElement.TryGetProperty("kind", out var kindProperty)
+            ? kindProperty.GetString()
+            : null;
         var publicNetworkAccess = properties.TryGetProperty("publicNetworkAccess", out var access)
             ? access.GetString()
             : null;
         var state = properties.TryGetProperty("state", out var stateProperty)
             ? stateProperty.GetString()
             : null;
-        if (string.IsNullOrWhiteSpace(publicNetworkAccess) || string.IsNullOrWhiteSpace(state))
+        if (string.IsNullOrWhiteSpace(kind)
+            || string.IsNullOrWhiteSpace(publicNetworkAccess)
+            || string.IsNullOrWhiteSpace(state))
         {
             throw new InvalidOperationException(
-                "App Service GET did not return publicNetworkAccess and state.");
+                "Web site GET did not return kind, publicNetworkAccess, and state.");
         }
 
         var id = document.RootElement.GetProperty("id").GetString()
@@ -48,8 +53,8 @@ public sealed class AppServiceIsolationExecutor(
         var etag = response.Headers.ETag?.Tag;
         var hash = Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes(string.Join('\n',
-                AzureResourceId.Normalize(id), publicNetworkAccess, state))));
-        return new AppServiceBaseline(id, publicNetworkAccess, state, etag, hash);
+                AzureResourceId.Normalize(id), kind, publicNetworkAccess, state))));
+        return new AppServiceBaseline(id, kind, publicNetworkAccess, state, etag, hash);
     }
 
     public async Task DisablePublicNetworkAsync(
@@ -83,9 +88,9 @@ public sealed class AppServiceIsolationExecutor(
         string resourceId,
         CancellationToken cancellationToken)
     {
-        if (!AzureResourceId.TryValidateAppServiceSite(resourceId))
+        if (!AzureResourceId.TryValidateWebSite(resourceId))
         {
-            throw new InvalidOperationException("The App Service resource ID is invalid.");
+            throw new InvalidOperationException("The Web App or Function App resource ID is invalid.");
         }
 
         var credential = await credentialProvider.GetCredentialAsync(cancellationToken);

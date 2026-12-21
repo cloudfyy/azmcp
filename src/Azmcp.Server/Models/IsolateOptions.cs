@@ -185,9 +185,10 @@ public sealed record IsolateOptions(
     private static void ValidateOptionalResourceId(string? resourceId)
     {
         if (resourceId is not null
-            && (resourceId.Length > 2048 || !AzureResourceId.TryValidateAppServiceSite(resourceId)))
+            && (resourceId.Length > 2048 || !AzureResourceId.TryValidateWebSite(resourceId)))
         {
-            throw new ToolInputException("selectedResourceId must be an Azure App Service site resource ID.");
+            throw new ToolInputException(
+                "selectedResourceId must be an Azure Web App or Function App site resource ID.");
         }
     }
 
