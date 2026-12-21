@@ -21,7 +21,7 @@ Values shown for `appsettings.json` are the committed defaults.
 
 | JSON key | Environment variable | Default | Description |
 | --- | --- | --- | --- |
-| `AzureAuth:Cloud` | `AzureAuth__Cloud` | `AzurePublic` | `AzurePublic` or `AzureChina`; selects the Entra authority and ARM environment. Other values fail startup. |
+| `AzureAuth:Cloud` | `AzureAuth__Cloud` | `AzureChina` | `AzurePublic` or `AzureChina`; selects Entra, ARM, PostgreSQL, and Graph endpoints. Other values fail startup. |
 | `AzureAuth:Strategy` | `AzureAuth__Strategy` | `HostingEnvironmentIdentity` | HTTP downstream identity. `isolate` requires this value. |
 | `AzureAuth:ManagedIdentityClientId` | `AzureAuth__ManagedIdentityClientId` | empty | User-assigned managed identity client ID. Empty selects system-assigned identity. Applies to the hosting identity. |
 | `Entra:TenantId` | `Entra__TenantId` | empty | Required nonempty tenant UUID for HTTP; optionally restricts the Azure CLI credential to that tenant. |
@@ -34,6 +34,18 @@ Values shown for `appsettings.json` are the committed defaults.
 | `Isolation:PostgresUsername` | `Isolation__PostgresUsername` | empty | PostgreSQL Entra principal for the control App Service identity. |
 | `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Exact control-plane resource IDs that `isolate` must never target. Include the Automation Account, PostgreSQL server, and control App Service. |
 | `Isolation:LogToPostgres` | `Isolation__LogToPostgres` | `true` | Writes structured Serilog events to `isolation.service_logs` when isolation is enabled. |
+| `Isolation:Notification:Enabled` | `Isolation__Notification__Enabled` | `false` | Enables terminal-operation email only when at least one recipient is configured. |
+| `Isolation:Notification:SenderUserId` | `Isolation__Notification__SenderUserId` | empty | Microsoft 365 sender mailbox UPN/email or object ID. |
+| `Isolation:Notification:RecipientAddresses` | `Isolation__Notification__RecipientAddresses__0` | empty array | User UPN/email or mail-enabled group SMTP addresses. Empty means skip all notification work. |
+| `Isolation:Notification:ManagedIdentityClientId` | `Isolation__Notification__ManagedIdentityClientId` | empty | Optional dedicated UAMI client ID for Graph; empty reuses the hosting credential. |
+| `Isolation:Notification:SubjectPrefix` | `Isolation__Notification__SubjectPrefix` | `[Emergency Isolation]` | Prefix added to terminal-operation notification subjects. |
+| `Isolation:Notification:TerminalStatuses` | `Isolation__Notification__TerminalStatuses__0` | `Isolated`, `Failed`, `ManualRequired` | Terminal operation statuses that create email outbox records. |
+| `Isolation:Notification:SaveToSentItems` | `Isolation__Notification__SaveToSentItems` | `false` | Saves Graph-submitted messages in the sender's Sent Items mailbox. |
+| `Isolation:Notification:WorkerPollIntervalSeconds` | `Isolation__Notification__WorkerPollIntervalSeconds` | `5` | Delay between empty notification-outbox polls. |
+| `Isolation:Notification:WorkerLeaseDurationSeconds` | `Isolation__Notification__WorkerLeaseDurationSeconds` | `120` | Notification outbox lease duration. |
+| `Isolation:Notification:WorkerMaxAttempts` | `Isolation__Notification__WorkerMaxAttempts` | `5` | Maximum transient Graph send attempts. |
+| `Isolation:Notification:WorkerRetryBaseSeconds` | `Isolation__Notification__WorkerRetryBaseSeconds` | `10` | Initial Graph retry delay. |
+| `Isolation:Notification:WorkerRetryMaxSeconds` | `Isolation__Notification__WorkerRetryMaxSeconds` | `600` | Maximum Graph retry delay. |
 | `Isolation:WorkerEnabled` | `Isolation__WorkerEnabled` | `true` | Runs the PostgreSQL isolation queue worker in App Service. |
 | `Isolation:WorkerPollIntervalSeconds` | `Isolation__WorkerPollIntervalSeconds` | `2` | Delay between empty queue polls. |
 | `Isolation:WorkerLeaseDurationSeconds` | `Isolation__WorkerLeaseDurationSeconds` | `120` | PostgreSQL operation lease duration. |
@@ -109,7 +121,7 @@ control App Service.
 
 Set `AzureAuth__Cloud` to `AzureChina` in the server process. This selects the China Entra
 authority, ARM endpoint, and PostgreSQL token audience. The
-default `AzurePublic` selects the public cloud. The tenant, application registrations, Azure
+default is already `AzureChina`; set `AzurePublic` to use the public cloud. The tenant, application registrations, Azure
 identity, subscription, and region must belong to or be available in the selected cloud.
 
 For Azure CLI authentication:

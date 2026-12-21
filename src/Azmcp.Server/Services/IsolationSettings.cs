@@ -1,5 +1,6 @@
 using Azmcp.Server.Authentication;
 using Azmcp.Server.Models;
+using System.Net.Mail;
 using System.Text.RegularExpressions;
 
 namespace Azmcp.Server.Services;
@@ -19,7 +20,8 @@ public sealed record IsolationSettings(
     int WorkerLeaseDurationSeconds = 120,
     int WorkerMaxAttempts = 3,
     int WorkerRetryBaseSeconds = 5,
-    int WorkerRetryMaxSeconds = 60)
+    int WorkerRetryMaxSeconds = 60,
+    NotificationSettings? Notification = null)
 {
     private static readonly Regex ApiVersionPattern =
         new(@"^\d{4}-\d{2}-\d{2}(-preview)?$", RegexOptions.CultureInvariant);
@@ -58,7 +60,8 @@ public sealed record IsolationSettings(
             ReadPositiveInt(configuration, "Isolation:WorkerLeaseDurationSeconds", 120),
             ReadPositiveInt(configuration, "Isolation:WorkerMaxAttempts", 3),
             ReadPositiveInt(configuration, "Isolation:WorkerRetryBaseSeconds", 5),
-            ReadPositiveInt(configuration, "Isolation:WorkerRetryMaxSeconds", 60));
+            ReadPositiveInt(configuration, "Isolation:WorkerRetryMaxSeconds", 60),
+            NotificationSettings.Load(configuration));
         settings.Validate(configuration["AzureAuth:Strategy"]);
         return settings;
     }
@@ -117,7 +120,7 @@ public sealed record IsolationSettings(
         }
     }
 
-    private static int ReadPositiveInt(IConfiguration configuration, string key, int defaultValue)
+    internal static int ReadPositiveInt(IConfiguration configuration, string key, int defaultValue)
     {
         var text = configuration[key];
         if (string.IsNullOrWhiteSpace(text))
@@ -130,7 +133,7 @@ public sealed record IsolationSettings(
             : throw new ToolInputException($"{key} must be an integer between 1 and 1440.");
     }
 
-    private static bool ReadBoolean(
+    internal static bool ReadBoolean(
         IConfiguration configuration,
         string key,
         bool defaultValue)
@@ -145,4 +148,149 @@ public sealed record IsolationSettings(
             ? value
             : throw new ToolInputException($"{key} must be true or false.");
     }
+}
+
+public sealed record NotificationSettings(
+    bool Enabled,
+    string ManagedIdentityClientId,
+    string SenderUserId,
+    string[] RecipientAddresses,
+    string SubjectPrefix,
+    string[] TerminalStatuses,
+    bool SaveToSentItems,
+    int WorkerPollIntervalSeconds,
+    int WorkerLeaseDurationSeconds,
+    int WorkerMaxAttempts,
+    int WorkerRetryBaseSeconds,
+    int WorkerRetryMaxSeconds)
+{
+    public bool IsActive => Enabled && RecipientAddresses.Length > 0;
+
+    public static NotificationSettings Load(IConfiguration configuration)
+    {
+        var recipients = ReadList(
+            configuration,
+            "Isolation:Notification:RecipientAddresses",
+            alternateKey: "Isolation:Notification:Recipients");
+        var statuses = ReadList(
+            configuration,
+            "Isolation:Notification:TerminalStatuses",
+            alternateKey: "Isolation:Notification:Statuses");
+        var settings = new NotificationSettings(
+            IsolationSettings.ReadBoolean(configuration, "Isolation:Notification:Enabled", false),
+            configuration["Isolation:Notification:ManagedIdentityClientId"]?.Trim() ?? string.Empty,
+            configuration["Isolation:Notification:SenderUserId"]?.Trim() ?? string.Empty,
+            recipients,
+            configuration["Isolation:Notification:SubjectPrefix"]?.Trim() ?? "[Emergency Isolation]",
+            statuses.Length > 0
+                ? statuses
+                :
+                [
+                    IsolationOperationStatus.Isolated,
+                    IsolationOperationStatus.Failed,
+                    IsolationOperationStatus.ManualRequired
+                ],
+            IsolationSettings.ReadBoolean(configuration, "Isolation:Notification:SaveToSentItems", false),
+            IsolationSettings.ReadPositiveInt(
+                configuration, "Isolation:Notification:WorkerPollIntervalSeconds", 5),
+            IsolationSettings.ReadPositiveInt(
+                configuration, "Isolation:Notification:WorkerLeaseDurationSeconds", 120),
+            IsolationSettings.ReadPositiveInt(
+                configuration, "Isolation:Notification:WorkerMaxAttempts", 5),
+            IsolationSettings.ReadPositiveInt(
+                configuration, "Isolation:Notification:WorkerRetryBaseSeconds", 10),
+            IsolationSettings.ReadPositiveInt(
+                configuration, "Isolation:Notification:WorkerRetryMaxSeconds", 600));
+        settings.Validate();
+        return settings;
+    }
+
+    public bool Includes(string status) =>
+        TerminalStatuses.Contains(status, StringComparer.Ordinal);
+
+    public void Validate()
+    {
+        if (!IsActive)
+        {
+            return;
+        }
+
+        if (!IsSenderIdentifier(SenderUserId))
+        {
+            throw new ToolInputException(
+                "Isolation notification requires a sender user UPN/email address or object ID.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(ManagedIdentityClientId)
+            && (!Guid.TryParseExact(ManagedIdentityClientId, "D", out var identityClientId)
+                || identityClientId == Guid.Empty))
+        {
+            throw new ToolInputException(
+                "Isolation notification managed identity client ID must be a nonempty UUID.");
+        }
+
+        if (RecipientAddresses.Length > 50)
+        {
+            throw new ToolInputException("Isolation notification supports at most 50 recipients.");
+        }
+
+        if (RecipientAddresses.Any(address => !IsEmailAddress(address)))
+        {
+            throw new ToolInputException(
+                "Isolation notification recipients must be valid SMTP addresses for users or mail-enabled groups.");
+        }
+
+        var terminalStatuses = new[]
+        {
+            IsolationOperationStatus.Isolated,
+            IsolationOperationStatus.Failed,
+            IsolationOperationStatus.ManualRequired
+        };
+        if (TerminalStatuses.Length == 0
+            || TerminalStatuses.Any(status =>
+                !terminalStatuses.Contains(status, StringComparer.Ordinal)))
+        {
+            throw new ToolInputException(
+                "Isolation notification terminal statuses must be Isolated, Failed, or ManualRequired.");
+        }
+
+        if (SubjectPrefix.Length > 100 || SubjectPrefix.Any(char.IsControl))
+        {
+            throw new ToolInputException(
+                "Isolation notification subject prefix must contain at most 100 non-control characters.");
+        }
+
+        if (WorkerRetryBaseSeconds > WorkerRetryMaxSeconds)
+        {
+            throw new ToolInputException(
+                "Isolation:Notification:WorkerRetryBaseSeconds must not exceed WorkerRetryMaxSeconds.");
+        }
+    }
+
+    private static string[] ReadList(
+        IConfiguration configuration,
+        string key,
+        string alternateKey)
+    {
+        var section = configuration.GetSection(key);
+        var values = section.GetChildren()
+            .Select(child => child.Value)
+            .Concat([configuration[key], configuration[alternateKey]])
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .SelectMany(value => value!.Split(
+                [';', ','],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Select(value => value.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        return values;
+    }
+
+    private static bool IsSenderIdentifier(string value) =>
+        Guid.TryParseExact(value, "D", out _)
+        || IsEmailAddress(value);
+
+    private static bool IsEmailAddress(string value) =>
+        MailAddress.TryCreate(value, out var address)
+        && address.Address.Equals(value, StringComparison.OrdinalIgnoreCase);
 }

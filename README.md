@@ -31,7 +31,7 @@ published `web.config` starts `dotnet .\azmcp-quar.dll`.
 
 ### Azure China
 
-Set the server process environment to Azure China:
+Azure China is the committed default. It can be set explicitly in the server process:
 
 ```powershell
 $env:AzureAuth__Cloud = "AzureChina"

@@ -9,6 +9,7 @@ using Azmcp.Server.Commands;
 using Azmcp.Server.Hosting;
 using Azmcp.Server.Models;
 using Azmcp.Server.Services;
+using Azmcp.Server.Services.Notifications;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -304,6 +305,16 @@ public sealed class HttpProtocolTests()
         Assert.DoesNotContain(
             app.Services.GetServices<IHostedService>(),
             service => service is IsolationWorker);
+    }
+
+    [Fact]
+    public async Task EmptyRecipientsDoNotRegisterNotificationWorker()
+    {
+        await using var app = await StartAsync(isolationEnabled: true);
+
+        Assert.DoesNotContain(
+            app.Services.GetServices<IHostedService>(),
+            service => service is NotificationWorker);
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using Azmcp.Server.Authentication;
 using Azmcp.Server.Commands;
 using Azmcp.Server.Services;
 using Azmcp.Server.Services.Logging;
+using Azmcp.Server.Services.Notifications;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.AspNetCore.Authentication;
@@ -128,6 +129,7 @@ public static class ServerHost
         services.AddSingleton<IIsolationCallerContext, HttpIsolationCallerContext>();
         services.AddSingleton<IIsolationService, IsolationService>();
         services.AddSingleton<IIsolationRepository, PostgresIsolationRepository>();
+        services.AddSingleton<IsolationNotificationFactory>();
         services.AddSingleton<IAppServiceIsolationExecutor, AppServiceIsolationExecutor>();
         services.AddSingleton<IIsolationOperationProcessor, IsolationOperationProcessor>();
         if (isolationSettings.Enabled && isolationSettings.WorkerEnabled && !options.ReadOnly)
@@ -135,11 +137,24 @@ public static class ServerHost
             services.AddHostedService<IsolationWorker>();
         }
 
+        services.AddSingleton<INotificationTokenCredentialProvider, NotificationTokenCredentialProvider>();
+        services.AddSingleton<IGraphMailSender, GraphMailSender>();
+        services.AddSingleton<IIsolationNotificationRepository, PostgresNotificationRepository>();
+        services.AddSingleton<NotificationOperationProcessor>();
+        if (isolationSettings.Enabled
+            && isolationSettings.Notification?.IsActive == true
+            && !options.ReadOnly)
+        {
+            services.AddHostedService<NotificationWorker>();
+        }
+
         services.AddSingleton<IsolateCommand>();
         services.AddSingleton<McpToolRouter>();
         services.AddSingleton<IConfigureOptions<McpServerOptions>, McpServerOptionsSetup>();
         services.AddHttpContextAccessor();
         services.AddHttpClient("arm").ConfigurePrimaryHttpMessageHandler(
+            static () => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddHttpClient("graph").ConfigurePrimaryHttpMessageHandler(
             static () => new HttpClientHandler { AllowAutoRedirect = false });
         ConfigureLogging(logging, configuration, cloud, logQueue);
     }

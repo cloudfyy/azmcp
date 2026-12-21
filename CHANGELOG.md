@@ -14,6 +14,8 @@
 - Added offline HTTP protocol, isolation safety, ARM transport, and logging tests.
 - Added PostgreSQL-backed asynchronous isolation operations with App Service leases, bounded
   retries, status queries, MRTR Elicitation approval, and explicit confirmation fallback.
+- Added optional Microsoft Graph terminal-operation email notifications using a PostgreSQL
+  outbox, Azure China Graph endpoint selection, and configurable sender/recipient addresses.
 
 ### Removed
 

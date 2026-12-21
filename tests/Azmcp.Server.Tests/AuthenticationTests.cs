@@ -21,13 +21,32 @@ public sealed class AuthenticationTests()
         Assert.Throws<ToolInputException>(() => EntraSettings.Load(Configuration(), Cloud()));
 
     [Theory]
-    [InlineData(null, "https://login.microsoftonline.com/")]
+    [InlineData(null, "https://login.chinacloudapi.cn/")]
     [InlineData("AzurePublic", "https://login.microsoftonline.com/")]
     [InlineData("AzureChina", "https://login.chinacloudapi.cn/")]
     public void CloudSelectsTheEntraAuthority(string? name, string authority)
     {
         var configuration = Configuration(new() { ["AzureAuth:Cloud"] = name });
         Assert.Equal(authority, AzureCloudSettings.Load(configuration).AuthorityHost.AbsoluteUri);
+    }
+
+    [Fact]
+    public void DefaultCloudUsesChinaGraphEndpoints()
+    {
+        var cloud = AzureCloudSettings.Load(Configuration());
+
+        Assert.Equal("https://microsoftgraph.chinacloudapi.cn/", cloud.GraphEndpoint.AbsoluteUri);
+        Assert.Equal("https://microsoftgraph.chinacloudapi.cn/.default", cloud.GraphTokenScope);
+    }
+
+    [Fact]
+    public void PublicCloudUsesGlobalGraphEndpoints()
+    {
+        var cloud = AzureCloudSettings.Load(
+            Configuration(new() { ["AzureAuth:Cloud"] = "AzurePublic" }));
+
+        Assert.Equal("https://graph.microsoft.com/", cloud.GraphEndpoint.AbsoluteUri);
+        Assert.Equal("https://graph.microsoft.com/.default", cloud.GraphTokenScope);
     }
 
     [Theory]

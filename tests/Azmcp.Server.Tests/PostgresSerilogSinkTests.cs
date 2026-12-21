@@ -41,6 +41,8 @@ public sealed class PostgresSerilogSinkTests
     [InlineData("Azmcp.Server.Services.PostgresIsolationRepository", "postgres")]
     [InlineData("Azmcp.Server.Services.IsolationWorker", "isolation-worker")]
     [InlineData("Azmcp.Server.Services.IsolationOperationProcessor", "isolation-worker")]
+    [InlineData("Azmcp.Server.Services.Notifications.NotificationWorker", "notification-worker")]
+    [InlineData("Azmcp.Server.Services.Notifications.GraphMailSender", "graph-mail")]
     [InlineData("ModelContextProtocol.Server.McpServer", "mcp-framework")]
     [InlineData("Microsoft.AspNetCore.Hosting.Diagnostics", "http-framework")]
     public void SourceContextIsClassifiedForDatabaseQueries(string sourceContext, string expected)

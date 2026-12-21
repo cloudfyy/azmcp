@@ -1,12 +1,14 @@
 using System.Text.Json;
 using Azmcp.Server.Models;
+using Azmcp.Server.Services.Notifications;
 using Npgsql;
 using NpgsqlTypes;
 
 namespace Azmcp.Server.Services;
 
 public sealed class PostgresIsolationRepository(
-    PostgresConnectionFactory connectionFactory) : IIsolationRepository
+    PostgresConnectionFactory connectionFactory,
+    IsolationNotificationFactory notificationFactory) : IIsolationRepository
 {
     public async Task<InventoryLookup> GetLatestLookupAsync(
         string target,
@@ -170,7 +172,9 @@ public sealed class PostgresIsolationRepository(
         CancellationToken cancellationToken)
     {
         await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             UPDATE isolation.operations
             SET status = 'Failed',
@@ -179,10 +183,29 @@ public sealed class PostgresIsolationRepository(
                 last_error = @outcome
             WHERE operation_id = @operationId
               AND status = 'PendingApproval'
+            RETURNING target, ticket, resource_id, completed_at, status, outcome,
+                      public_network_access_before, manual_rollback_steps::text
             """;
         command.Parameters.AddWithValue("operationId", operationId);
         command.Parameters.AddWithValue("outcome", outcome);
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            await reader.CloseAsync();
+            await transaction.RollbackAsync(cancellationToken);
+            return false;
+        }
+
+        var completion = ReadCompletion(reader);
+        await reader.CloseAsync();
+        await TryInsertNotificationAsync(
+            connection,
+            transaction,
+            operationId,
+            completion,
+            cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     public async Task<IsolationOperation?> ClaimNextAsync(
@@ -355,7 +378,9 @@ public sealed class PostgresIsolationRepository(
         CancellationToken cancellationToken)
     {
         await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             UPDATE isolation.operations
             SET status = @status,
@@ -368,12 +393,31 @@ public sealed class PostgresIsolationRepository(
             WHERE operation_id = @operationId
               AND status IN ('Running', 'Verifying')
               AND lease_owner = @leaseOwner
+            RETURNING target, ticket, resource_id, completed_at, status, outcome,
+                      public_network_access_before, manual_rollback_steps::text
             """;
         command.Parameters.AddWithValue("operationId", operationId);
         command.Parameters.AddWithValue("leaseOwner", leaseOwner);
         command.Parameters.AddWithValue("status", status);
         command.Parameters.AddWithValue("outcome", outcome);
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            await reader.CloseAsync();
+            await transaction.RollbackAsync(cancellationToken);
+            return false;
+        }
+
+        var completion = ReadCompletion(reader);
+        await reader.CloseAsync();
+        await TryInsertNotificationAsync(
+            connection,
+            transaction,
+            operationId,
+            completion,
+            cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     public async Task<bool> RequeueAsync(
@@ -440,4 +484,83 @@ public sealed class PostgresIsolationRepository(
             reader.IsDBNull(26) ? null : reader.GetString(26),
             reader.IsDBNull(27) ? null : reader.GetFieldValue<DateTimeOffset>(27));
     }
+
+    private async Task TryInsertNotificationAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        Guid operationId,
+        CompletionRow completion,
+        CancellationToken cancellationToken)
+    {
+        var notification = notificationFactory.TryCreate(
+            operationId,
+            completion.Status,
+            completion.Target,
+            completion.Ticket,
+            completion.ResourceId,
+            completion.PublicNetworkAccessBefore,
+            completion.Outcome,
+            completion.CompletedAt,
+            completion.ManualRollbackSteps);
+        if (notification is null)
+        {
+            return;
+        }
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO isolation.notifications (
+                notification_id, operation_id, operation_status, sender_user_id,
+                recipient_addresses, subject, body, status, attempt_count,
+                next_attempt_at, created_at, save_to_sent_items
+            ) VALUES (
+                @notificationId, @operationId, @operationStatus, @senderUserId,
+                @recipientAddresses::jsonb, @subject, @body, 'Pending', 0,
+                now(), @createdAt, @saveToSentItems
+            )
+            ON CONFLICT (operation_id, operation_status) DO NOTHING
+            """;
+        command.Parameters.AddWithValue("notificationId", notification.NotificationId);
+        command.Parameters.AddWithValue("operationId", notification.OperationId);
+        command.Parameters.AddWithValue("operationStatus", notification.OperationStatus);
+        command.Parameters.AddWithValue("senderUserId", notification.SenderUserId);
+        command.Parameters.AddWithValue(
+            "recipientAddresses",
+            JsonSerializer.Serialize(
+                notification.RecipientAddresses,
+                AzmcpJsonContext.Default.StringArray));
+        command.Parameters.AddWithValue("subject", notification.Subject);
+        command.Parameters.AddWithValue("body", notification.Body);
+        command.Parameters.AddWithValue("createdAt", notification.CreatedAt);
+        command.Parameters.AddWithValue("saveToSentItems", notification.SaveToSentItems);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static CompletionRow ReadCompletion(NpgsqlDataReader reader)
+    {
+        var rollbackSteps = JsonSerializer.Deserialize(
+            reader.GetString(7),
+            AzmcpJsonContext.Default.StringArray)
+            ?? throw new InvalidOperationException("Stored manual rollback steps are invalid.");
+        return new CompletionRow(
+            reader.GetString(0),
+            reader.GetString(1),
+            reader.GetString(2),
+            reader.GetFieldValue<DateTimeOffset>(3),
+            reader.GetString(4),
+            reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
+            reader.GetString(6),
+            rollbackSteps);
+    }
+
+    private sealed record CompletionRow(
+        string Target,
+        string Ticket,
+        string ResourceId,
+        DateTimeOffset CompletedAt,
+        string Status,
+        string Outcome,
+        string PublicNetworkAccessBefore,
+        string[] ManualRollbackSteps);
 }

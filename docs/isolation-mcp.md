@@ -267,6 +267,74 @@ az rest --method get `
 Run restore only under a separate approval and incident procedure. Do not rerun the original
 confirmation to recover or roll back an operation.
 
+## Terminal email notification
+
+Terminal operations can enqueue an email notification after `Isolated`, `Failed`, or
+`ManualRequired`. Sending is independent from isolation state: a Graph or Exchange failure
+updates the notification record but never changes the operation outcome.
+
+The notification flow is:
+
+1. `CompleteAsync` updates the operation terminal state and inserts one
+   `isolation.notifications` row in the same PostgreSQL transaction.
+2. The `NotificationWorker` claims that row with a database lease.
+3. Microsoft Graph sends from the configured mailbox through
+   `POST /v1.0/users/{sender}/sendMail`.
+4. Graph `202 Accepted` marks the notification `Accepted`; delivery remains subject to Exchange
+   Online processing and throttling.
+
+An expired `Sending` lease is treated conservatively as a failed notification with unknown Graph
+outcome rather than being resent. This avoids duplicate incident emails when the process crashes
+after Graph accepted the message but before PostgreSQL recorded the acknowledgement.
+
+In Azure China the application uses:
+
+```text
+Graph endpoint: https://microsoftgraph.chinacloudapi.cn
+Token scope:    https://microsoftgraph.chinacloudapi.cn/.default
+```
+
+For public Azure it uses `https://graph.microsoft.com` and the corresponding `/.default` scope.
+The endpoint is selected from `AzureAuth__Cloud`; do not mix a China ARM token with the global
+Graph endpoint.
+
+Configure recipients as actual SMTP addresses:
+
+```text
+Isolation__Notification__Enabled=true
+Isolation__Notification__SenderUserId=isolation-mailer@example.cn
+Isolation__Notification__RecipientAddresses__0=soc@example.cn
+Isolation__Notification__RecipientAddresses__1=incident-group@example.cn
+Isolation__Notification__ManagedIdentityClientId=<optional-uami-client-id>
+Isolation__Notification__SubjectPrefix=[Emergency Isolation]
+Isolation__Notification__SaveToSentItems=false
+```
+
+The recipient can be:
+
+- a mail-enabled Entra user UPN/email address;
+- a mail-enabled Microsoft 365 group;
+- a mail-enabled security group or distribution list.
+
+The server does not resolve Entra Object IDs into addresses by default. This avoids requiring
+`User.Read.All` or `Group.Read.All`; configure the SMTP address directly.
+
+If `Isolation__Notification__RecipientAddresses` is empty, notification is disabled
+regardless of `Enabled`. The service does not create outbox rows, start the notification worker,
+or alter the isolation operation. This makes the feature optional without changing runtime
+configuration elsewhere.
+
+The sender identity needs Microsoft Graph application permission `Mail.Send`. Restrict that
+permission to the designated sender mailbox with the applicable Exchange RBAC/application access
+scope. A dedicated notification UAMI is recommended so Graph mail permission is not combined
+with the identity that can patch App Service resources. If
+`ManagedIdentityClientId` is empty, the hosting credential is reused.
+
+The email includes operation ID, incident ticket, target, App Service resource ID, outcome,
+completion time, requested `publicNetworkAccess` change, and manual recovery steps. It does not
+include tokens, approval text, database credentials, or automatic restoration commands executed
+by the service.
+
 ## Validation
 
 Offline tests cover:
@@ -282,6 +350,7 @@ Offline tests cover:
 - PostgreSQL queue/lease claiming and bounded retry;
 - dedicated isolate discovery permission;
 - Copilot-compatible MRTR elicitation plus explicit-confirmation fallback;
+- Graph notification outbox, recipient-empty skip, sender/recipient validation, and 202 acceptance;
 - Serilog source classification and safe structured-property filtering;
 - Azure China ARM token scope and ETag transmission;
 - HTTP MCP discovery and tool routing.
@@ -303,6 +372,8 @@ The `source_kind` column distinguishes:
 | `mcp-command` | the `isolate` MCP command |
 | `isolation-service` | preview, claim, baseline, and verification orchestration |
 | `isolation-worker` | PostgreSQL queue polling, lease processing, retry, and verification |
+| `notification-worker` | PostgreSQL notification outbox polling and retry |
+| `graph-mail` | Microsoft Graph sendMail requests and sanitized failures |
 | `azure-arm` | App Service ARM adapter |
 | `postgres` | inventory and operation repository |
 | `mcp-framework` | Model Context Protocol handlers |
