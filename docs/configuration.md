@@ -145,17 +145,26 @@ HTTP requires a valid Microsoft Entra access token; MCP access cannot be anonymo
 ### Prepare Microsoft Entra applications
 
 1. Register a single-tenant **server application** configured to accept v2 access tokens.
-2. Set its Application ID URI to `api://<server-client-id>` and expose the delegated scope
-   `Mcp.Tools.ReadWrite`.
+2. Set its Application ID URI to `api://<server-client-id>` and expose the delegated scopes
+   `Mcp.Tools.ReadWrite` and `Mcp.Tools.Isolate`.
 3. Register or configure the **MCP client application** with the correct redirect URI and
-   delegated permission to that scope. Grant the consent required by the tenant. This sample
+   delegated permission to those scopes. Grant the consent required by the tenant. This sample
    does not provide dynamic client registration or a login UI.
-4. To use `isolate`, expose delegated scope `Mcp.Tools.Isolate` and application role
-   `Mcp.Tools.Isolate.All`. Authorization for `isolate` requires this permission in addition to
-   the base MCP permission. See the [isolation guide](isolation-mcp.md).
+4. Define application roles `Mcp.Tools.ReadWrite.All` and `Mcp.Tools.Isolate.All` for
+   application callers. Authorization for `isolate` requires its permission in addition to the
+   base MCP permission. See the [isolation guide](isolation-mcp.md).
 5. Grant the control App Service managed identity exact-target App Service write permission and
    PostgreSQL access. The calling user is authorized by the MCP scopes/roles and incident
    process, not by direct Azure RBAC for `isolate`.
+
+For Azure China, create or reconcile the server registration idempotently with:
+
+```powershell
+& .\scripts\Configure-McpEntraServerApp.ps1 -SetEnvironmentVariable
+```
+
+The script preserves unrelated scopes and roles and sets
+`AZMCP_ENTRA_SERVER_CLIENT_ID` for the Bicep deployment in the current PowerShell process.
 
 ### Run locally with the hosting identity
 

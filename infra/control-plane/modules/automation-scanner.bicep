@@ -13,13 +13,35 @@ param scheduleStartTime string
 param scheduleFrequency string
 param scheduleInterval int
 
-resource account 'Microsoft.Automation/automationAccounts@2024-10-23' existing = {
+resource account 'Microsoft.Automation/automationAccounts@2024-10-23' = {
   name: automationAccountName
+  location: location
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    disableLocalAuth: true
+    publicNetworkAccess: false
+    sku: {
+      name: 'Basic'
+    }
+  }
+  tags: {
+    purpose: 'postgresql-automation-test'
+  }
 }
 
-resource runtime 'Microsoft.Automation/automationAccounts/runtimeEnvironments@2024-10-23' existing = {
+resource runtime 'Microsoft.Automation/automationAccounts/runtimeEnvironments@2024-10-23' = {
   parent: account
   name: runtimeEnvironmentName
+  location: location
+  properties: {
+    defaultPackages: {}
+    runtime: {
+      language: 'PowerShell'
+      version: '7.6'
+    }
+  }
 }
 
 resource runbook 'Microsoft.Automation/automationAccounts/runbooks@2024-10-23' = {
@@ -67,4 +89,6 @@ resource jobSchedule 'Microsoft.Automation/automationAccounts/jobSchedules@2024-
 }
 
 output identityPrincipalId string = account.identity.principalId
+output accountName string = account.name
+output accountResourceId string = account.id
 output scheduleName string = enableSchedule ? schedule.name : ''

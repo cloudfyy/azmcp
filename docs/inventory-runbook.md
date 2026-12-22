@@ -64,9 +64,18 @@ package; do not upload the NuGet `.nupkg` directly as a PowerShell module.
 
 ## Deploy
 
-First review the subscription-scoped what-if for
-[`infra/scanner/main.bicep`](../infra/scanner/main.bicep). The template creates the Runbook
-shell and Reader assignments. Scheduling is disabled by default.
+The Runbook infrastructure is part of the unified
+[`infra/control-plane/main.bicep`](../infra/control-plane/main.bicep) deployment. Review its
+subscription-scoped what-if for the Runbook shell, optional schedule, and Reader assignments.
+Scheduling is disabled by default.
+
+```powershell
+az deployment sub what-if `
+  --subscription '4157b2d1-e1d0-4c44-8ef3-2bcda2f98d56' `
+  --location 'chinanorth3' `
+  --template-file .\infra\control-plane\main.bicep `
+  --parameters .\infra\control-plane\main.bicepparam
+```
 
 Then publish and verify the source:
 
@@ -80,8 +89,8 @@ pwsh -NoProfile -File .\scripts\Deploy-InventoryRunbook.ps1 `
 Run a manual job with the parameters above before enabling a schedule. The deployment script
 also verifies that the uploaded draft exactly matches the local source before publishing it.
 
-Enable the Bicep schedule only after reviewing successful manual scans, stale-generation handling,
-and the recurring job cost and frequency.
+Set `enableScannerSchedule=true` in the control-plane parameter file only after reviewing
+successful manual scans, stale-generation handling, and the recurring job cost and frequency.
 
 ## Validation
 

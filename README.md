@@ -60,6 +60,15 @@ See the [configuration guide](docs/configuration.md) and
 [isolation guide](docs/isolation-mcp.md). No deployment or RBAC grant is performed by this
 repository automatically.
 
+For the direct App Service deployment, reconciliation or creation of the Automation and PostgreSQL
+resources, and required post-deployment database steps, see the
+[control-plane deployment guide](docs/control-plane-deployment.md).
+The same control-plane Bicep deployment includes the Automation inventory Scanner Runbook shell,
+Reader assignments, optional schedule, and the existing PostgreSQL Flexible Server configuration.
+Before deploying, create or reconcile the MCP server Entra registration with
+[`Configure-McpEntraServerApp.ps1`](scripts/Configure-McpEntraServerApp.ps1); it outputs the Client
+ID required by the Bicep parameter file.
+
 An MCP HTTP client connects to:
 
 ```text

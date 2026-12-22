@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $runbook = Join-Path $root 'runbooks\Scan-AzurePublicInventory.ps1'
 $deployScript = Join-Path $root 'scripts\Deploy-InventoryRunbook.ps1'
-$bicep = Join-Path $root 'infra\scanner\main.bicep'
+$bicep = Join-Path $root 'infra\control-plane\main.bicep'
 
 foreach ($file in @($runbook, $deployScript)) {
     $tokens = $null
