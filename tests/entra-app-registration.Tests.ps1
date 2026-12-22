@@ -13,10 +13,12 @@ if ($errors.Count -gt 0) {
 
 $source = Get-Content -LiteralPath $scriptPath -Raw
 foreach ($value in @(
-        'Mcp.Tools.ReadWrite',
+        'Mcp.Tools.Basic',
         'Mcp.Tools.Isolate',
-        'Mcp.Tools.ReadWrite.All',
+        'Mcp.Tools.Basic.All',
         'Mcp.Tools.Isolate.All',
+        'Mcp.Tools.ReadWrite',
+        'Mcp.Tools.ReadWrite.All',
         'AZMCP_ENTRA_SERVER_CLIENT_ID',
         'microsoftGraphResourceId',
         '--body',

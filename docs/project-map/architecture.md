@@ -121,7 +121,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    Caller["调用者 Entra 身份"] -->|"Mcp.Tools.ReadWrite + Mcp.Tools.Isolate"| Api["MCP API"]
+    Caller["调用者 Entra 身份"] -->|"Mcp.Tools.Basic + Mcp.Tools.Isolate"| Api["MCP API"]
     Api -->|"actor_id 绑定"| Operations[("isolation.operations")]
 
     ControlMi["控制 App Service 托管身份"] -->|"目标级 Microsoft.Web/sites 读写"| Target["批准目标"]

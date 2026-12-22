@@ -11,8 +11,8 @@ public sealed record EntraSettings(
     bool UseOnBehalfOf,
     AzureCloudSettings Cloud)
 {
-    public const string RequiredScope = "Mcp.Tools.ReadWrite";
-    public const string RequiredRole = "Mcp.Tools.ReadWrite.All";
+    public const string RequiredScope = "Mcp.Tools.Basic";
+    public const string RequiredRole = "Mcp.Tools.Basic.All";
     public const string RequiredIsolationScope = "Mcp.Tools.Isolate";
     public const string RequiredIsolationRole = "Mcp.Tools.Isolate.All";
     public bool IsAzureChina => Cloud.AuthorityHost == Azure.Identity.AzureAuthorityHosts.AzureChina;

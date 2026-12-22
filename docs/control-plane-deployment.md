@@ -504,7 +504,7 @@ https://$ControlHostName/mcp
 
 The client must hold:
 
-- delegated base scope `Mcp.Tools.ReadWrite`, and
+- delegated base scope `Mcp.Tools.Basic`, and
 - delegated isolation scope `Mcp.Tools.Isolate`;
 
 or the equivalent application roles.

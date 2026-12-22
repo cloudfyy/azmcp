@@ -57,7 +57,7 @@ deployment. Configure:
 
 - App Service managed identity.
 - HTTPS-only and a `/health` health check.
-- Entra server application and `Mcp.Tools.ReadWrite` plus `Mcp.Tools.Isolate` authorization.
+- Entra server application and `Mcp.Tools.Basic` plus `Mcp.Tools.Isolate` authorization.
 - `Isolation__Enabled` and protected control-plane resource IDs.
 - PostgreSQL host, principal, audit tables, and minimum grants.
 

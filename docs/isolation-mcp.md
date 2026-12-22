@@ -74,8 +74,8 @@ resources and restricts the PATCH body to `publicNetworkAccess`.
 
 The HTTP MCP endpoint retains the existing:
 
-- delegated scope `Mcp.Tools.ReadWrite`, or
-- application role `Mcp.Tools.ReadWrite.All`.
+- delegated scope `Mcp.Tools.Basic`, or
+- application role `Mcp.Tools.Basic.All`.
 
 `isolate` additionally requires:
 

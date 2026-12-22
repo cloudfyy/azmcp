@@ -148,11 +148,11 @@ HTTP requires a valid Microsoft Entra access token; MCP access cannot be anonymo
 
 1. Register a single-tenant **server application** configured to accept v2 access tokens.
 2. Set its Application ID URI to `api://<server-client-id>` and expose the delegated scopes
-   `Mcp.Tools.ReadWrite` and `Mcp.Tools.Isolate`.
+   `Mcp.Tools.Basic` and `Mcp.Tools.Isolate`.
 3. Register or configure the **MCP client application** with the correct redirect URI and
    delegated permission to those scopes. Grant the consent required by the tenant. This sample
    does not provide dynamic client registration or a login UI.
-4. Define application roles `Mcp.Tools.ReadWrite.All` and `Mcp.Tools.Isolate.All` for
+4. Define application roles `Mcp.Tools.Basic.All` and `Mcp.Tools.Isolate.All` for
    application callers. Authorization for `isolate` requires its permission in addition to the
    base MCP permission. See the [isolation guide](isolation-mcp.md).
 5. Grant the dedicated isolation identity the organization-approved App Service role separately
@@ -171,8 +171,8 @@ roles.
 1. Register a separate single-tenant **agent client application**. Create a certificate or client
    secret for the agent and store it in the agent's secret store.
 2. In the agent application's **API permissions**, add the server application's **Application
-   permissions** `Mcp.Tools.ReadWrite.All`, then grant tenant admin consent. Grant
-   `Mcp.Tools.Isolate.All` in addition to `Mcp.Tools.ReadWrite.All` only if this agent is
+   permissions** `Mcp.Tools.Basic.All`, then grant tenant admin consent. Grant
+   `Mcp.Tools.Isolate.All` in addition to `Mcp.Tools.Basic.All` only if this agent is
    specifically approved to use `isolate`.
 3. Configure the agent to request a token for
    `api://<server-app-client-id>/.default` with its tenant, client ID, and client credential.
@@ -203,8 +203,13 @@ For Azure China, create or reconcile the server registration idempotently with:
 & .\scripts\Configure-McpEntraServerApp.ps1 -SetEnvironmentVariable
 ```
 
-The script preserves unrelated scopes and roles and sets
+The script preserves unrelated scopes and roles, renames the legacy `Mcp.Tools.ReadWrite`
+scope and `Mcp.Tools.ReadWrite.All` role while preserving their IDs, and sets
 `AZMCP_ENTRA_SERVER_CLIENT_ID` for the Bicep deployment in the current PowerShell process.
+After running it, update delegated clients to request `Mcp.Tools.Basic`, then obtain a fresh token.
+Grant consent again for the renamed delegated scope. Service principals retain their role
+assignment when the script can preserve the existing role ID; obtain a fresh token after
+reconciliation and verify it contains `Mcp.Tools.Basic.All`.
 
 ### Run locally with the hosting identity
 
@@ -221,15 +226,15 @@ dotnet .\.work\publish\azmcp-quar.dll
 Set `AzureAuth__Cloud=AzureChina` before startup if using Azure China.
 
 Connect an MCP HTTP client to `http://localhost:5000/mcp`, requesting
-`api://<server-client-id>/Mcp.Tools.ReadWrite` and `Mcp.Tools.Isolate`. The token audience must
+`api://<server-client-id>/Mcp.Tools.Basic` and `Mcp.Tools.Isolate`. The token audience must
 be the server client ID; its issuer and tenant must match the configured tenant.
 
 ### Hosting identity
 
 Set `AzureAuth__Strategy=HostingEnvironmentIdentity` to use the server's environment,
 managed, or CLI identity for downstream Azure operations. An OBO client secret is not required.
-HTTP callers still need the exact delegated scope `Mcp.Tools.ReadWrite` or application role
-`Mcp.Tools.ReadWrite.All`; define and assign that role explicitly for application callers.
+HTTP callers still need the exact delegated scope `Mcp.Tools.Basic` or application role
+`Mcp.Tools.Basic.All`; define and assign that role explicitly for application callers.
 All authorized callers share the hosting identity's Azure permissions. OBO mode remains a
 generic hosting option, but `isolate` rejects it and it is not used by this application.
 

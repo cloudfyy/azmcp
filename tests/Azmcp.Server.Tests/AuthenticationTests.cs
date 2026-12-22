@@ -119,10 +119,12 @@ public sealed class AuthenticationTests()
     }
 
     [Theory]
-    [InlineData("scp", "Mcp.Tools.ReadWrite", true)]
-    [InlineData("scp", "unrelated Mcp.Tools.ReadWrite", true)]
-    [InlineData("scp", "Mcp.Tools.ReadWrite.Fake", false)]
-    [InlineData("roles", "Mcp.Tools.ReadWrite.All", true)]
+    [InlineData("scp", "Mcp.Tools.Basic", true)]
+    [InlineData("scp", "unrelated Mcp.Tools.Basic", true)]
+    [InlineData("scp", "Mcp.Tools.Basic.Fake", false)]
+    [InlineData("scp", "Mcp.Tools.ReadWrite", false)]
+    [InlineData("roles", "Mcp.Tools.Basic.All", true)]
+    [InlineData("roles", "Mcp.Tools.ReadWrite.All", false)]
     [InlineData("roles", "Reader", false)]
     public void AuthorizationRequiresExactScopeOrRole(string type, string value, bool allowed) =>
         Assert.Equal(allowed, EntraSettings.HasToolPermission(Principal(new Claim(type, value))));
@@ -131,7 +133,7 @@ public sealed class AuthenticationTests()
     [InlineData("scp", "Mcp.Tools.Isolate", true)]
     [InlineData("scp", "unrelated Mcp.Tools.Isolate", true)]
     [InlineData("roles", "Mcp.Tools.Isolate.All", true)]
-    [InlineData("roles", "Mcp.Tools.ReadWrite.All", false)]
+    [InlineData("roles", "Mcp.Tools.Basic.All", false)]
     public void IsolationAuthorizationRequiresDedicatedScopeOrRole(string type, string value, bool allowed) =>
         Assert.Equal(allowed, EntraSettings.HasIsolationPermission(Principal(new Claim(type, value))));
 

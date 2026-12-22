@@ -14,7 +14,7 @@ Set-StrictMode -Version Latest
 $requiredScopes = @(
     [PSCustomObject]@{
         Id = '9d281edb-2757-4094-b3e9-ae2d8d91d509'
-        Value = 'Mcp.Tools.ReadWrite'
+        Value = 'Mcp.Tools.Basic'
         AdminConsentDisplayName = 'Access azmcp MCP tools'
         AdminConsentDescription = 'Allows an authenticated user to discover and call the azmcp MCP tools.'
         UserConsentDisplayName = 'Access azmcp MCP tools'
@@ -32,7 +32,7 @@ $requiredScopes = @(
 $requiredRoles = @(
     [PSCustomObject]@{
         Id = '6c263ee0-b03c-4b33-8b61-5b91757ac460'
-        Value = 'Mcp.Tools.ReadWrite.All'
+        Value = 'Mcp.Tools.Basic.All'
         DisplayName = 'Access azmcp MCP tools for applications'
         Description = 'Allows an assigned user or application to call the azmcp MCP tools.'
         AllowedMemberTypes = @('Application', 'User')
@@ -92,9 +92,14 @@ function Merge-Scopes {
     param([object[]] $Existing)
 
     $requiredValues = $requiredScopes.Value
-    $merged = @($Existing | Where-Object { $_.value -notin $requiredValues })
+    $legacyValues = @('Mcp.Tools.ReadWrite')
+    $merged = @($Existing | Where-Object { $_.value -notin ($requiredValues + $legacyValues) })
     foreach ($required in $requiredScopes) {
         $current = $Existing | Where-Object value -eq $required.Value | Select-Object -First 1
+        if (-not $current -and $required.Value -eq 'Mcp.Tools.Basic') {
+            $current = $Existing | Where-Object value -eq 'Mcp.Tools.ReadWrite' | Select-Object -First 1
+        }
+
         $merged += [PSCustomObject]@{
             id = if ($current) { $current.id } else { $required.Id }
             adminConsentDescription = $required.AdminConsentDescription
@@ -114,9 +119,14 @@ function Merge-Roles {
     param([object[]] $Existing)
 
     $requiredValues = $requiredRoles.Value
-    $merged = @($Existing | Where-Object { $_.value -notin $requiredValues })
+    $legacyValues = @('Mcp.Tools.ReadWrite.All')
+    $merged = @($Existing | Where-Object { $_.value -notin ($requiredValues + $legacyValues) })
     foreach ($required in $requiredRoles) {
         $current = $Existing | Where-Object value -eq $required.Value | Select-Object -First 1
+        if (-not $current -and $required.Value -eq 'Mcp.Tools.Basic.All') {
+            $current = $Existing | Where-Object value -eq 'Mcp.Tools.ReadWrite.All' | Select-Object -First 1
+        }
+
         $merged += [PSCustomObject]@{
             id = if ($current) { $current.id } else { $required.Id }
             allowedMemberTypes = $required.AllowedMemberTypes

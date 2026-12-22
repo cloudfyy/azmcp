@@ -9,7 +9,7 @@ an authenticated HTTP endpoint hosted by the Windows App Service.
 2. Confirm `GET /health` returns success.
 3. Confirm the Entra protected-resource metadata endpoint returns the App Service `/mcp` URL.
 4. Use a caller token with both:
-   - `Mcp.Tools.ReadWrite`
+   - `Mcp.Tools.Basic`
    - `Mcp.Tools.Isolate`
 5. Confirm `Isolation__Enabled=true` and all PostgreSQL, protected-resource, and identity settings
    are configured.
@@ -39,7 +39,7 @@ az login --tenant '<tenant-id>'
 
 The script preserves existing scopes and app roles, and pre-authorizes the VS Code client for:
 
-- `Mcp.Tools.ReadWrite`
+- `Mcp.Tools.Basic`
 - `Mcp.Tools.Isolate`
 
 ## HTTP MCP configuration
