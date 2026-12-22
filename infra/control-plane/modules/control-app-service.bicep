@@ -11,6 +11,7 @@ param postgresDatabaseName string
 param postgresPrincipalName string
 param isolationEnabled bool
 param isolationWorkerEnabled bool
+param isolationConcurrencyMode string
 param protectedResourceIds array
 param notificationEnabled bool
 param notificationSenderUserId string
@@ -52,6 +53,7 @@ var baseAppSettings = {
   Isolation__PostgresDatabase: postgresDatabaseName
   Isolation__PostgresUsername: resolvedPostgresPrincipalName
   Isolation__ArmApiVersion: '2024-04-01'
+  Isolation__ConcurrencyMode: isolationConcurrencyMode
   Isolation__MaxInventoryAgeMinutes: '60'
   Isolation__PreviewLifetimeMinutes: '10'
   Isolation__LogToPostgres: 'true'

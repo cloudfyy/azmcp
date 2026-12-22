@@ -72,7 +72,7 @@ public sealed record IsolateOptions(
                 null,
                 null,
                 ReadRequiredGuid(arguments, "operationId"),
-                ReadRequiredString(arguments, "planDigest"),
+                ReadRequiredString(arguments, "planDigest").ToLowerInvariant(),
                 ReadOptionalString(arguments, "confirmation")),
             "status" => new IsolateOptions(
                 action,

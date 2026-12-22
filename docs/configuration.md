@@ -15,6 +15,9 @@ The published directory includes `appsettings.json`; keep it beside `azmcp-quar.
 put client secrets in this file, MCP client configuration, or source control. Inject secrets
 through environment variables or a managed secret store.
 
+`single-writer-reconcile` is explicitly non-atomic and requires externally enforced single-writer
+RBAC plus readback reconciliation. Parsing or normalizing an ETag does not provide Azure CAS.
+
 ### Settings reference
 
 Values shown for `appsettings.json` are the committed defaults.
@@ -33,6 +36,7 @@ Values shown for `appsettings.json` are the committed defaults.
 | `Isolation:PostgresDatabase` | `Isolation__PostgresDatabase` | `inventory` | Inventory and isolation-operation database. |
 | `Isolation:PostgresUsername` | `Isolation__PostgresUsername` | empty | PostgreSQL Entra principal for the control App Service identity. |
 | `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Configurable exact resource-ID blocklist used to protect control-plane resources from `isolate`. Include the Automation Account, PostgreSQL server, and control App Service. The control-plane Bicep derives all three IDs automatically. |
+| `Isolation:ConcurrencyMode` | `Isolation__ConcurrencyMode` | `disabled` | `disabled` or `single-writer-reconcile`. The latter is non-atomic and requires an externally enforced single writer. |
 | `Isolation:LogToPostgres` | `Isolation__LogToPostgres` | `true` | Writes structured Serilog events to `isolation.service_logs` when isolation is enabled. |
 | `Isolation:Notification:Enabled` | `Isolation__Notification__Enabled` | `false` | Enables terminal-operation email only when at least one recipient is configured. |
 | `Isolation:Notification:SenderUserId` | `Isolation__Notification__SenderUserId` | empty | Microsoft 365 sender mailbox UPN/email or object ID. |
@@ -113,9 +117,10 @@ externally visible resource identifier advertised to clients.
 The credential chain tries environment credentials, managed identity, then Azure CLI.
 For managed identity, leave `AzureAuth__ManagedIdentityClientId` empty for the system-assigned
 identity or set it to the user-assigned identity's client ID. The `isolate` control identity
-requires exact-target App Service write permission and the PostgreSQL grants documented in the
-[isolation guide](isolation-mcp.md); it must not be granted permission to the protected
-control App Service.
+requires App Service write permission and the PostgreSQL grants documented in the
+[isolation guide](isolation-mcp.md). Organization-scope role assignment also covers the protected
+control App Service, so reserve this hosting identity for the control/worker process and configure
+`Isolation__ProtectedResourceIds`; this guard is enforced by the application, not Azure RBAC.
 
 ## Azure China
 

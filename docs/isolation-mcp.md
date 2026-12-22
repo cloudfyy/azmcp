@@ -50,6 +50,11 @@ The server:
 - retries only bounded transient failures and never automatic rollback; unknown outcomes become
   `ManualRequired`.
 
+An executable preview binds the ETag value into the plan digest. The default concurrency mode is
+`disabled`. In `single-writer-reconcile`, the confirmation text includes `NON-ATOMIC`, the Worker
+requires two identical consecutive reads, sends the approved ETag rather than substituting a newer
+one, and never automatically retries an unknown post-write outcome.
+
 ## Identity boundaries
 
 Use separate principals:
@@ -57,18 +62,23 @@ Use separate principals:
 | Principal | Required access |
 | --- | --- |
 | Inventory Automation identity | Azure subscription Reader; PostgreSQL inventory write role. |
-| MCP App Service control identity | PostgreSQL inventory read and operation audit write; no organization isolation role assignment. |
-| Dedicated isolation worker identity | `Microsoft.Web/sites/read` and `write` inherited from the approved production management group or test subscription. |
+| MCP App Service control/worker identity | PostgreSQL inventory read and operation audit write; `Microsoft.Web/sites/read` and `write` inherited from the approved production management group or test subscription. This single-purpose identity must not be used by other automation that writes the managed sites. |
 | Calling user or application | Entra MCP scopes/roles and incident-change authorization. |
 | Separate database administrator | Creates the control principal, schema, and grants; is never the control identity. |
 
 The assignment scope also contains the control plane. Azure RBAC cannot authorize only one property
 within a resource, so `Microsoft.Web/sites/write` can technically modify other site properties,
-including on the control App Service. Use a dedicated isolation worker identity, a separate
+including on the control App Service. Use a dedicated single-purpose control/worker identity, a separate
 high-privilege deployment pipeline, protected-resource configuration, and the
 [organization RBAC deployment](organization-rbac.md). The service rejects configured protected
 resources and restricts the PATCH body to `publicNetworkAccess`; these application guards are not
 Azure RBAC denials.
+
+The current Worker runs in the MCP App Service process and therefore uses the same hosting managed
+identity as the control service. Do not assign a second unused Worker identity. Enforce the
+single-writer boundary by reserving this managed identity for this application and preventing other
+principals or pipelines from changing `publicNetworkAccess` on managed targets while write mode is
+enabled.
 
 The control-plane deployment derives the Automation Account, PostgreSQL Flexible Server, and
 control App Service resource IDs and writes them to `Isolation:ProtectedResourceIds`. Operators can
@@ -130,6 +140,7 @@ Isolation__Enabled=true
 Isolation__PostgresHost=<server>.postgres.database.chinacloudapi.cn
 Isolation__PostgresDatabase=inventory
 Isolation__PostgresUsername=<control-postgres-principal-name>
+Isolation__ConcurrencyMode=disabled
 Isolation__ProtectedResourceIds__0=/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Automation/automationAccounts/<scanner>
 Isolation__ProtectedResourceIds__1=/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.DBforPostgreSQL/flexibleServers/<database-server>
 Isolation__ProtectedResourceIds__2=/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<control-app>
@@ -215,7 +226,7 @@ Use only values returned by the preview:
     "action": "confirm",
     "operationId": "<preview-operation-id>",
     "planDigest": "<preview-plan-digest>",
-    "confirmation": "APPROVE <preview-operation-id> <preview-plan-digest>"
+    "confirmation": "APPROVE NON-ATOMIC <preview-operation-id> <preview-plan-digest>"
   }
 }
 ```
@@ -232,6 +243,13 @@ returns `ApprovalRequired`; the Agent can retry with the explicit `confirmation`
 
 The service rejects mismatched confirmation, caller, ticket context, digest, expired evidence,
 or a tampered MRTR request state.
+
+When upgrading an existing deployment, first deploy with `Isolation__ConcurrencyMode=disabled`
+and allow any previously queued operation to end as `ManualRequired`. Do not carry queued or
+running approvals into `single-writer-reconcile`. A `ManualRequired` record intentionally blocks
+later work for the same resource: reconcile its Azure outcome and close it under the operator's
+database-administration procedure before confirming a replacement. Then create a new preview so
+the approved ETag and explicit `NON-ATOMIC` acknowledgement are bound into the new plan digest.
 
 ### Status
 
@@ -257,6 +275,11 @@ The result exposes:
 
 Querying status performs no Azure or queue write.
 
+The returned status is an operation-ledger state, not a promise that Azure still has the same
+configuration. Portal, CLI, deployment pipelines, policy remediation, and deletion can change the
+resource without updating this database. A consumer must distinguish the stored workflow status
+from a separately timestamped ARM observation; a stale observation is not current truth.
+
 ## PostgreSQL Worker
 
 The App Service hosts a `BackgroundService` that polls PostgreSQL. It does not use Service Bus or
@@ -265,7 +288,10 @@ lease owner and expiry, and increments `attempt_count` in the same transaction.
 
 The claim query serializes operations for the same `resource_id`, and a partial unique index
 prevents more than one active `Running` or `Verifying` lease for that resource. A crashed worker
-releases work automatically when its lease expires.
+may be reclaimed only while it is still `Running`, before a write intent is recorded. `Verifying`
+is never automatically reclaimed or requeued because the ARM request might still complete after
+the process loses its lease. `ManualRequired` blocks later work for the same resource until an
+operator reconciles the unknown outcome.
 
 For each claimed operation the worker reuses the same shared App Service ARM executor and
 PostgreSQL repository used by preview/status:
@@ -274,9 +300,18 @@ PostgreSQL repository used by preview/status:
 2. If already `Disabled`, complete as `Isolated` without a duplicate PATCH.
 3. Set `Verifying`, PATCH only `properties.publicNetworkAccess`, and read back through ARM.
 4. Mark `Isolated` only after verified readback.
-5. Requeue a bounded set of transient errors with exponential backoff.
+5. Requeue bounded transient read errors only before the PATCH starts.
 6. Mark `ManualRequired` for drift, ambiguous readback, or unknown write outcome.
 7. Mark `Failed` for non-transient errors or exhausted attempts.
+
+## Result semantics
+
+PostgreSQL records the operation history; Azure Resource Manager remains the source of truth for
+the current resource state. Completion is result-oriented: if the final ARM read reports
+`publicNetworkAccess=Disabled`, the desired state is satisfied whether this Worker or another
+authorized operator performed the same stop action. A stored historical status is not a substitute
+for a fresh ARM read when current state matters. Billing and broader portal-change reconciliation
+are separate concerns and are not implemented by this patch.
 
 Enable **Always On** in App Service so idle starts do not stop the worker. At least one active
 instance must be running for queued work to progress; PostgreSQL leases make multiple instances

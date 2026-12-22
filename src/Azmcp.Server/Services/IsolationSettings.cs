@@ -5,6 +5,15 @@ using System.Text.RegularExpressions;
 
 namespace Azmcp.Server.Services;
 
+public static class IsolationConcurrencyMode
+{
+    public const string Disabled = "disabled";
+    public const string SingleWriterReconcile = "single-writer-reconcile";
+
+    public static bool IsSupported(string value) =>
+        value is Disabled or SingleWriterReconcile;
+}
+
 public sealed record IsolationSettings(
     bool Enabled,
     string PostgresHost,
@@ -21,7 +30,8 @@ public sealed record IsolationSettings(
     int WorkerMaxAttempts = 3,
     int WorkerRetryBaseSeconds = 5,
     int WorkerRetryMaxSeconds = 60,
-    NotificationSettings? Notification = null)
+    NotificationSettings? Notification = null,
+    string ConcurrencyMode = IsolationConcurrencyMode.Disabled)
 {
     private static readonly Regex ApiVersionPattern =
         new(@"^\d{4}-\d{2}-\d{2}(-preview)?$", RegexOptions.CultureInvariant);
@@ -61,7 +71,9 @@ public sealed record IsolationSettings(
             ReadPositiveInt(configuration, "Isolation:WorkerMaxAttempts", 3),
             ReadPositiveInt(configuration, "Isolation:WorkerRetryBaseSeconds", 5),
             ReadPositiveInt(configuration, "Isolation:WorkerRetryMaxSeconds", 60),
-            NotificationSettings.Load(configuration));
+            NotificationSettings.Load(configuration),
+            configuration["Isolation:ConcurrencyMode"]?.Trim().ToLowerInvariant()
+                ?? IsolationConcurrencyMode.Disabled);
         settings.Validate(configuration["AzureAuth:Strategy"]);
         return settings;
     }
@@ -137,6 +149,12 @@ public sealed record IsolationSettings(
         {
             throw new ToolInputException(
                 "Isolation:WorkerRetryBaseSeconds must not exceed Isolation:WorkerRetryMaxSeconds.");
+        }
+
+        if (!IsolationConcurrencyMode.IsSupported(ConcurrencyMode))
+        {
+            throw new ToolInputException(
+                "Isolation:ConcurrencyMode must be disabled or single-writer-reconcile.");
         }
     }
 

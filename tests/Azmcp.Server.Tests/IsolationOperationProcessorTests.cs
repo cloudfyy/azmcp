@@ -35,6 +35,24 @@ public sealed class IsolationOperationProcessorTests
     }
 
     [Fact]
+    public async Task LegacyPlanWithoutNonAtomicDigestRequiresNewPreview()
+    {
+        var (processor, repository, executor) = CreateProcessor();
+        var operation = Operation() with { PlanDigest = new string('a', 64) };
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.ManualRequired,
+            Arg.Is<string>(message => message.Contains("new preview", StringComparison.OrdinalIgnoreCase)),
+            Arg.Any<CancellationToken>());
+        await executor.DidNotReceiveWithAnyArgs()
+            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
     public async Task BaselineDriftRequiresManualReconciliation()
     {
         var (processor, repository, executor) = CreateProcessor();
@@ -74,18 +92,42 @@ public sealed class IsolationOperationProcessorTests
             .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task EtagChangedAfterPreviewRequiresManualReconciliation()
+    {
+        var (processor, repository, executor) = CreateProcessor();
+        var operation = Operation();
+        executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
+            .Returns(Baseline() with { ETag = "\"changed\"" });
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.ManualRequired,
+            Arg.Is<string>(message => message.Contains("ETag changed", StringComparison.Ordinal)),
+            Arg.Any<CancellationToken>());
+        await executor.DidNotReceiveWithAnyArgs()
+            .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ExactBaselineIsPatchedAndVerified(bool hasInventoryGeneration)
     {
         var (processor, repository, executor) = CreateProcessor();
-        var operation = Operation() with
+        var operationWithoutDigest = Operation() with
         {
             InventoryGenerationId = hasInventoryGeneration ? Guid.NewGuid() : null
         };
+        var operation = operationWithoutDigest with
+        {
+            PlanDigest = IsolationPlanDigest.Compute(operationWithoutDigest)
+        };
         executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
-            .Returns(Baseline(), Baseline("Disabled"));
+            .Returns(Baseline(), Baseline(), Baseline("Disabled"));
 
         await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
 
@@ -127,12 +169,12 @@ public sealed class IsolationOperationProcessorTests
     }
 
     [Fact]
-    public async Task PatchErrorWithDisabledReadbackCompletesAsIsolated()
+    public async Task PatchErrorWithDisabledReadbackCompletesDesiredState()
     {
         var (processor, repository, executor) = CreateProcessor();
         var operation = Operation();
         executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
-            .Returns(Baseline(), Baseline("Disabled"));
+            .Returns(Baseline(), Baseline(), Baseline("Disabled"));
         executor.DisablePublicNetworkAsync(
                 ResourceId,
                 "\"baseline-etag\"",
@@ -145,17 +187,17 @@ public sealed class IsolationOperationProcessorTests
             operation.OperationId,
             LeaseOwner,
             IsolationOperationStatus.Isolated,
-            Arg.Is<string>(message => message.Contains("readback", StringComparison.OrdinalIgnoreCase)),
+            Arg.Is<string>(message => message.Contains("desired state", StringComparison.OrdinalIgnoreCase)),
             Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task PatchErrorWithUnchangedBaselineIsRequeued()
+    public async Task PatchErrorWithUnchangedBaselineIsNotRetried()
     {
         var (processor, repository, executor) = CreateProcessor();
         var operation = Operation();
         executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
-            .Returns(Baseline(), Baseline());
+            .Returns(Baseline(), Baseline(), Baseline());
         executor.DisablePublicNetworkAsync(
                 ResourceId,
                 "\"baseline-etag\"",
@@ -164,12 +206,14 @@ public sealed class IsolationOperationProcessorTests
 
         await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
 
-        await repository.Received(1).RequeueAsync(
+        await repository.Received(1).CompleteAsync(
             operation.OperationId,
             LeaseOwner,
-            Arg.Any<DateTimeOffset>(),
-            "ARM HTTP 500",
+            IsolationOperationStatus.ManualRequired,
+            Arg.Is<string>(message => message.Contains("no automatic retry", StringComparison.OrdinalIgnoreCase)),
             Arg.Any<CancellationToken>());
+        await repository.DidNotReceiveWithAnyArgs()
+            .RequeueAsync(Guid.Empty, null!, default, null!, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -178,7 +222,7 @@ public sealed class IsolationOperationProcessorTests
         var (processor, repository, executor) = CreateProcessor();
         var operation = Operation();
         executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
-            .Returns(Baseline(), Baseline());
+            .Returns(Baseline(), Baseline(), Baseline());
         executor.DisablePublicNetworkAsync(
                 ResourceId,
                 "\"baseline-etag\"",
@@ -191,7 +235,7 @@ public sealed class IsolationOperationProcessorTests
             operation.OperationId,
             LeaseOwner,
             IsolationOperationStatus.ManualRequired,
-            Arg.Is<string>(message => message.Contains("concurrency", StringComparison.OrdinalIgnoreCase)),
+            Arg.Is<string>(message => message.Contains("unknown", StringComparison.OrdinalIgnoreCase)),
             Arg.Any<CancellationToken>());
         await repository.DidNotReceiveWithAnyArgs()
             .RequeueAsync(Guid.Empty, null!, default, null!, TestContext.Current.CancellationToken);
@@ -204,6 +248,7 @@ public sealed class IsolationOperationProcessorTests
         var operation = Operation();
         executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
             .Returns(
+                Task.FromResult(Baseline()),
                 Task.FromResult(Baseline()),
                 Task.FromException<AppServiceBaseline>(new HttpRequestException("readback unavailable")));
         executor.DisablePublicNetworkAsync(
@@ -222,6 +267,110 @@ public sealed class IsolationOperationProcessorTests
             Arg.Any<CancellationToken>());
         await repository.DidNotReceiveWithAnyArgs()
             .RequeueAsync(Guid.Empty, null!, default, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ResourceDeletedBeforeWriteFailsWithoutPatch()
+    {
+        var (processor, repository, executor) = CreateProcessor();
+        var operation = Operation();
+        executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
+            .ThrowsAsync(new ArmRequestException(404, "read"));
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.Failed,
+            Arg.Is<string>(message => message.Contains("no isolation write", StringComparison.OrdinalIgnoreCase)),
+            Arg.Any<CancellationToken>());
+        await executor.DidNotReceiveWithAnyArgs()
+            .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ResourceDeletedAfterWriteStartsRequiresManualReconciliation()
+    {
+        var (processor, repository, executor) = CreateProcessor();
+        var operation = Operation();
+        executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
+            .Returns(
+                Task.FromResult(Baseline()),
+                Task.FromResult(Baseline()),
+                Task.FromException<AppServiceBaseline>(new ArmRequestException(404, "readback")));
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.ManualRequired,
+            Arg.Is<string>(message => message.Contains("verification was unavailable", StringComparison.OrdinalIgnoreCase)),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task SingleWriterModeRequiresTwoIdenticalReadsBeforePatch()
+    {
+        var (processor, repository, executor) = CreateProcessor(
+            concurrencyMode: IsolationConcurrencyMode.SingleWriterReconcile);
+        var operation = Operation();
+        executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
+            .Returns(Baseline(), Baseline() with { ETag = "\"changed\"" });
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.ManualRequired,
+            Arg.Is<string>(message => message.Contains("consecutive reads", StringComparison.OrdinalIgnoreCase)),
+            Arg.Any<CancellationToken>());
+        await executor.DidNotReceiveWithAnyArgs()
+            .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ConcurrentSameStopCompletesDesiredStateWithoutPatch()
+    {
+        var (processor, repository, executor) = CreateProcessor();
+        var operation = Operation();
+        executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
+            .Returns(Baseline(), Baseline("Disabled"));
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.Isolated,
+            Arg.Is<string>(message => message.Contains("desired state", StringComparison.OrdinalIgnoreCase)),
+            Arg.Any<CancellationToken>());
+        await executor.DidNotReceiveWithAnyArgs()
+            .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ConcurrentSameStopFromDifferentResourceRequiresReconciliation()
+    {
+        var (processor, repository, executor) = CreateProcessor();
+        var operation = Operation();
+        executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
+            .Returns(
+                Baseline(),
+                Baseline("Disabled") with { ResourceId = ResourceId.Replace("app-test", "other-app") });
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.ManualRequired,
+            Arg.Is<string>(message => message.Contains("different", StringComparison.OrdinalIgnoreCase)),
+            Arg.Any<CancellationToken>());
+        await executor.DidNotReceiveWithAnyArgs()
+            .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -286,7 +435,8 @@ public sealed class IsolationOperationProcessorTests
         IsolationOperationProcessor Processor,
         IIsolationRepository Repository,
         IAppServiceIsolationExecutor Executor) CreateProcessor(
-        string[]? protectedResourceIds = null)
+        string[]? protectedResourceIds = null,
+        string concurrencyMode = IsolationConcurrencyMode.SingleWriterReconcile)
     {
         var repository = Substitute.For<IIsolationRepository>();
         repository.BeginVerifyingAsync(
@@ -319,7 +469,8 @@ public sealed class IsolationOperationProcessorTests
             TimeSpan.FromHours(1),
             TimeSpan.FromMinutes(10),
             protectedResourceIds ?? ["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control"],
-            WorkerMaxAttempts: 3);
+            WorkerMaxAttempts: 3,
+            ConcurrencyMode: concurrencyMode);
         return (
             new IsolationOperationProcessor(
                 settings,
@@ -330,35 +481,39 @@ public sealed class IsolationOperationProcessorTests
             executor);
     }
 
-    private static IsolationOperation Operation() => new(
-        Guid.NewGuid(),
-        Guid.NewGuid(),
-        "tenant:caller",
-        "20.10.20.30",
-        "app.example.cn",
-        443,
-        "/api",
-        "INC-42",
-        ResourceId,
-        "Enabled",
-        "Running",
-        "\"baseline-etag\"",
-        BaselineHash,
-        new string('a', 64),
-        IsolationOperationStatus.Running,
-        DateTimeOffset.UtcNow,
-        DateTimeOffset.UtcNow.AddMinutes(10),
-        null,
-        null,
-        ["az rest --method patch --url 'restore'"],
-        DateTimeOffset.UtcNow.AddSeconds(-1),
-        DateTimeOffset.UtcNow,
-        null,
-        1,
-        null,
-        null,
-        LeaseOwner,
-        DateTimeOffset.UtcNow.AddMinutes(1));
+    private static IsolationOperation Operation()
+    {
+        var operation = new IsolationOperation(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "tenant:caller",
+            "20.10.20.30",
+            "app.example.cn",
+            443,
+            "/api",
+            "INC-42",
+            ResourceId,
+            "Enabled",
+            "Running",
+            "\"baseline-etag\"",
+            BaselineHash,
+            string.Empty,
+            IsolationOperationStatus.Running,
+            DateTimeOffset.UtcNow,
+            DateTimeOffset.UtcNow.AddMinutes(10),
+            null,
+            null,
+            ["az rest --method patch --url 'restore'"],
+            DateTimeOffset.UtcNow.AddSeconds(-1),
+            DateTimeOffset.UtcNow,
+            null,
+            1,
+            null,
+            null,
+            LeaseOwner,
+            DateTimeOffset.UtcNow.AddMinutes(1));
+        return operation with { PlanDigest = IsolationPlanDigest.Compute(operation) };
+    }
 
     private static AppServiceBaseline Baseline(
         string publicNetworkAccess = "Enabled",

@@ -40,6 +40,28 @@ public sealed class IsolationOperationProcessor(
             return;
         }
 
+        if (settings.ConcurrencyMode != IsolationConcurrencyMode.SingleWriterReconcile)
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "Isolation writes are disabled because single-writer-reconcile mode is not configured.",
+                cancellationToken);
+            return;
+        }
+
+        if (!operation.PlanDigest.Equals(
+                IsolationPlanDigest.Compute(operation),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "The queued plan predates or does not match the approved non-atomic execution model; create a new preview.",
+                cancellationToken);
+            return;
+        }
+
         AppServiceBaseline current;
         try
         {
@@ -55,9 +77,7 @@ public sealed class IsolationOperationProcessor(
             return;
         }
 
-        if (!AzureResourceId.Normalize(current.ResourceId).Equals(
-                AzureResourceId.Normalize(operation.ResourceId),
-                StringComparison.Ordinal))
+        if (!IsExpectedResource(current, operation))
         {
             await CompleteAsync(
                 operation,
@@ -72,7 +92,7 @@ public sealed class IsolationOperationProcessor(
             await CompleteAsync(
                 operation,
                 IsolationOperationStatus.Isolated,
-                "ARM already reports publicNetworkAccess=Disabled; no duplicate write was attempted.",
+                "ARM reports publicNetworkAccess=Disabled; the desired state is satisfied and no duplicate write was attempted.",
                 cancellationToken);
             return;
         }
@@ -100,6 +120,58 @@ public sealed class IsolationOperationProcessor(
             return;
         }
 
+        if (!string.Equals(current.ETag, operation.BaselineETag, StringComparison.Ordinal))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "The ARM ETag changed after preview; no isolation write was attempted.",
+                cancellationToken);
+            return;
+        }
+
+        AppServiceBaseline secondRead;
+        try
+        {
+            secondRead = await executor.ReadBaselineAsync(operation.ResourceId, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException
+            || !cancellationToken.IsCancellationRequested)
+        {
+            await HandlePreWriteFailureAsync(operation, exception, cancellationToken);
+            return;
+        }
+
+        if (!IsExpectedResource(secondRead, operation))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "The second ARM read returned a different App Service resource; no write was attempted.",
+                cancellationToken);
+            return;
+        }
+
+        if (secondRead.PublicNetworkAccess.Equals(Disabled, StringComparison.OrdinalIgnoreCase))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.Isolated,
+                "ARM reports publicNetworkAccess=Disabled after the second pre-write read; the desired state is satisfied and no PATCH was attempted.",
+                cancellationToken);
+            return;
+        }
+
+        if (secondRead.Hash != current.Hash || secondRead.ETag != current.ETag)
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "The non-atomic write baseline changed between consecutive reads; no write was attempted.",
+                cancellationToken);
+            return;
+        }
+
         var leaseExpiresAt = DateTimeOffset.UtcNow.AddSeconds(settings.WorkerLeaseDurationSeconds);
         if (!await repository.BeginVerifyingAsync(
                 operation.OperationId,
@@ -117,16 +189,12 @@ public sealed class IsolationOperationProcessor(
         {
             await executor.DisablePublicNetworkAsync(
                 operation.ResourceId,
-                current.ETag,
+                operation.BaselineETag,
                 cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
         }
         catch (Exception exception)
         {
-            await ReconcileWriteFailureAsync(operation, exception, cancellationToken);
+            await ReconcileWriteFailureAsync(operation, exception, CancellationToken.None);
             return;
         }
 
@@ -135,17 +203,23 @@ public sealed class IsolationOperationProcessor(
         {
             after = await executor.ReadBaselineAsync(operation.ResourceId, cancellationToken);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
         catch (Exception exception)
         {
             await CompleteAsync(
                 operation,
                 IsolationOperationStatus.ManualRequired,
                 $"PATCH completed but verification was unavailable ({exception.GetType().Name}); reconcile the operation.",
-                cancellationToken);
+                CancellationToken.None);
+            return;
+        }
+
+        if (!IsExpectedResource(after, operation))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "PATCH completed but ARM verification returned a different App Service resource.",
+                CancellationToken.None);
             return;
         }
 
@@ -154,7 +228,7 @@ public sealed class IsolationOperationProcessor(
             await CompleteAsync(
                 operation,
                 IsolationOperationStatus.Isolated,
-                "ARM readback verified publicNetworkAccess=Disabled.",
+                "ARM readback verified publicNetworkAccess=Disabled using single-writer-reconcile mode.",
                 cancellationToken);
             return;
         }
@@ -211,46 +285,32 @@ public sealed class IsolationOperationProcessor(
             return;
         }
 
+        if (!IsExpectedResource(after, operation))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "PATCH result is unknown and ARM readback returned a different App Service resource.",
+                cancellationToken);
+            return;
+        }
+
         if (after.PublicNetworkAccess.Equals(Disabled, StringComparison.OrdinalIgnoreCase))
         {
             await CompleteAsync(
                 operation,
                 IsolationOperationStatus.Isolated,
-                $"PATCH reported {SafeError(writeException)}, but ARM readback verified publicNetworkAccess=Disabled.",
+                $"PATCH reported {SafeError(writeException)}, but ARM reports publicNetworkAccess=Disabled; the desired state is satisfied.",
                 cancellationToken);
-            return;
-        }
-
-        if (!after.Hash.Equals(operation.BaselineHash, StringComparison.Ordinal))
-        {
-            await CompleteAsync(
-                operation,
-                IsolationOperationStatus.ManualRequired,
-                "PATCH failed and ARM no longer matches the preview baseline; no retry was attempted.",
-                cancellationToken);
-            return;
-        }
-
-        if (writeException is ArmRequestException { Status: 409 or 412 })
-        {
-            await CompleteAsync(
-                operation,
-                IsolationOperationStatus.ManualRequired,
-                $"PATCH was rejected by an ARM concurrency condition ({SafeError(writeException)}); reconcile the target.",
-                cancellationToken);
-            return;
-        }
-
-        if (IsTransient(writeException))
-        {
-            await RetryOrFailAsync(operation, writeException, cancellationToken);
             return;
         }
 
         await CompleteAsync(
             operation,
-            IsolationOperationStatus.Failed,
-            $"PATCH failed ({SafeError(writeException)}) and ARM confirmed the target remained unchanged.",
+            IsolationOperationStatus.ManualRequired,
+            after.Hash.Equals(operation.BaselineHash, StringComparison.Ordinal)
+                ? $"PATCH result is unknown ({SafeError(writeException)}); ARM currently matches the preview baseline, but no automatic retry is safe."
+                : $"PATCH result is unknown ({SafeError(writeException)}) and ARM no longer matches the preview baseline.",
             cancellationToken);
     }
 
@@ -323,6 +383,13 @@ public sealed class IsolationOperationProcessor(
     private static bool IsTransient(Exception exception) =>
         exception is HttpRequestException
         || exception is ArmRequestException { Status: 408 or 429 or >= 500 };
+
+    private static bool IsExpectedResource(
+        AppServiceBaseline baseline,
+        IsolationOperation operation) =>
+        AzureResourceId.Normalize(baseline.ResourceId).Equals(
+            AzureResourceId.Normalize(operation.ResourceId),
+            StringComparison.Ordinal);
 
     private static string SafeError(Exception exception) =>
         exception switch

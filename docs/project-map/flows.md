@@ -141,7 +141,7 @@ sequenceDiagram
             Processor->>PG: 完成 ManualRequired
         else 与预览基线一致
             Processor->>PG: Running -> Verifying，续租
-            Processor->>ARM: PATCH publicNetworkAccess=Disabled + If-Match
+            Processor->>ARM: 非原子 PATCH publicNetworkAccess=Disabled（发送 If-Match，但不依赖 CAS）
             alt PATCH 成功
                 Processor->>ARM: GET 回读
                 alt 回读为 Disabled
@@ -153,12 +153,8 @@ sequenceDiagram
                 Processor->>ARM: GET 对账
                 alt 实际已 Disabled
                     Processor->>PG: 完成 Isolated
-                else 状态已漂移或结果未知
+                else 状态未 Disabled、已漂移或结果未知
                     Processor->>PG: 完成 ManualRequired
-                else 明确瞬时错误且基线未变
-                    Processor->>PG: 退避后重新 Queued
-                else 明确永久失败
-                    Processor->>PG: 完成 Failed
                 end
             end
         end

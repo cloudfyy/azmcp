@@ -140,6 +140,13 @@ param isolationEnabled bool = true
 @description('Run the PostgreSQL isolation worker inside App Service.')
 param isolationWorkerEnabled bool = true
 
+@description('Concurrency behavior for isolation writes. Keep disabled until the exact ARM capability or single-writer controls are approved.')
+@allowed([
+  'disabled'
+  'single-writer-reconcile'
+])
+param isolationConcurrencyMode string = 'disabled'
+
 @description('Additional exact control-plane resource IDs that the isolate operation must reject.')
 param additionalProtectedResourceIds array = []
 
@@ -229,6 +236,7 @@ module controlApp './modules/control-app-service.bicep' = {
     postgresPrincipalName: postgresPrincipalName
     isolationEnabled: isolationEnabled
     isolationWorkerEnabled: isolationWorkerEnabled
+    isolationConcurrencyMode: isolationConcurrencyMode
     protectedResourceIds: concat(
       [
         postgresql.outputs.serverResourceId

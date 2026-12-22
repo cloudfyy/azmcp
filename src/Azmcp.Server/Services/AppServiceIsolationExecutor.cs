@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Azmcp.Server.Authentication;
 using Azmcp.Server.Models;
 using Azure.Core;
@@ -20,6 +21,10 @@ public sealed class AppServiceIsolationExecutor(
     AzureCloudSettings cloud,
     IsolationSettings settings) : IAppServiceIsolationExecutor
 {
+    private static readonly Regex BareETagPattern = new(
+        "^[A-Za-z0-9._:-]{1,128}$",
+        RegexOptions.CultureInvariant);
+
     public async Task<AppServiceBaseline> ReadBaselineAsync(
         string resourceId,
         CancellationToken cancellationToken)
@@ -50,7 +55,7 @@ public sealed class AppServiceIsolationExecutor(
 
         var id = document.RootElement.GetProperty("id").GetString()
             ?? throw new InvalidOperationException("App Service GET returned no resource ID.");
-        var etag = response.Headers.ETag?.Tag;
+        var etag = ReadStrongETag(response.Headers);
         var hash = Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes(string.Join('\n',
                 AzureResourceId.Normalize(id), kind, publicNetworkAccess, state))));
@@ -69,7 +74,9 @@ public sealed class AppServiceIsolationExecutor(
             resourceId,
             cancellationToken);
         if (string.IsNullOrWhiteSpace(baselineETag)
-            || !EntityTagHeaderValue.TryParse(baselineETag, out var etag))
+            || !EntityTagHeaderValue.TryParse(baselineETag, out var etag)
+            || etag.IsWeak
+            || etag.Tag == "*")
         {
             throw new InvalidOperationException(
                 "The App Service isolation PATCH requires a valid ETag for an If-Match condition.");
@@ -83,6 +90,36 @@ public sealed class AppServiceIsolationExecutor(
         using var client = httpClientFactory.CreateClient("arm");
         using var response = await client.SendAsync(request, cancellationToken);
         await EnsureSuccessAsync(response, "disable App Service public network access");
+    }
+
+    private static string? ReadStrongETag(HttpResponseHeaders headers)
+    {
+        if (!headers.TryGetValues("ETag", out var rawValues))
+        {
+            return null;
+        }
+
+        var values = rawValues.ToArray();
+        if (values.Length != 1)
+        {
+            return null;
+        }
+
+        var value = values[0];
+        if (string.IsNullOrWhiteSpace(value)
+            || value.Length > 128
+            || value.Any(char.IsControl)
+            || value.Contains(',', StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (EntityTagHeaderValue.TryParse(value, out var parsed))
+        {
+            return parsed.IsWeak || parsed.Tag == "*" ? null : parsed.ToString();
+        }
+
+        return BareETagPattern.IsMatch(value) ? $"\"{value}\"" : null;
     }
 
     private async Task<HttpRequestMessage> CreateRequestAsync(

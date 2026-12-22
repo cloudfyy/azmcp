@@ -165,7 +165,7 @@ public sealed class IsolateCommand(
         }
     }
 
-    private static InputRequiredException CreateMrtrApprovalRequest(IsolateResult result)
+    private InputRequiredException CreateMrtrApprovalRequest(IsolateResult result)
     {
         var request = CreateElicitationRequest(result);
         return new InputRequiredException(
@@ -225,7 +225,7 @@ public sealed class IsolateCommand(
     private static string CreateRequestState(Guid operationId, string planDigest) =>
         $"{operationId:D}|{planDigest}";
 
-    private static async Task<ElicitationDecision> TryElicitApprovalAsync(
+    private async Task<ElicitationDecision> TryElicitApprovalAsync(
         McpServer server,
         IsolateResult result,
         CancellationToken cancellationToken)
@@ -258,7 +258,7 @@ public sealed class IsolateCommand(
         }
     }
 
-    private static ElicitRequestParams CreateElicitationRequest(IsolateResult result)
+    private ElicitRequestParams CreateElicitationRequest(IsolateResult result)
     {
         var plan = result.Plan
             ?? throw new InvalidOperationException("ApprovalRequired must include the preview plan.");
@@ -266,9 +266,9 @@ public sealed class IsolateCommand(
         {
             Mode = "form",
             Message =
-                $"Approve isolation for operation {plan.OperationId:D}? " +
+                $"Approve NON-ATOMIC isolation for operation {plan.OperationId:D}? " +
                 $"Target: {plan.ResourceId}. Change: {plan.Field} {plan.CurrentValue} -> {plan.ProposedValue}. " +
-                $"Plan digest: {plan.PlanDigest}. No rollback will be executed automatically.",
+                $"Plan digest: {plan.PlanDigest}. Azure CAS is unavailable; no rollback will be executed automatically.",
             RequestedSchema = new ElicitRequestParams.RequestSchema
             {
                 Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
@@ -277,7 +277,7 @@ public sealed class IsolateCommand(
                     {
                         Title = "Approve isolation",
                         Description =
-                            "Approve this exact operation, resource, and plan digest.",
+                            "Approve this exact non-atomic operation, resource, and plan digest.",
                         Default = false
                     }
                 },
@@ -286,7 +286,7 @@ public sealed class IsolateCommand(
         };
     }
 
-    private static string GetExpectedConfirmation(IsolateResult result)
+    private string GetExpectedConfirmation(IsolateResult result)
     {
         var plan = result.Plan
             ?? throw new InvalidOperationException("ApprovalRequired must include the preview plan.");
@@ -294,7 +294,7 @@ public sealed class IsolateCommand(
     }
 
     private static string ExpectedConfirmation(Guid operationId, string planDigest) =>
-        $"APPROVE {operationId:D} {planDigest}";
+        $"APPROVE NON-ATOMIC {operationId:D} {planDigest}";
 
     private enum ElicitationDecision
     {

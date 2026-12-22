@@ -137,7 +137,8 @@ public sealed class IsolateCommandTests
                     ControlAppResourceId.ToLowerInvariant(),
                     AutomationResourceId.ToLowerInvariant(),
                     PostgresResourceId.ToLowerInvariant()
-                ]),
+                ],
+                ConcurrencyMode: IsolationConcurrencyMode.SingleWriterReconcile),
             new ServerOptions(null, readOnly),
             NullLogger<IsolateCommand>.Instance);
 

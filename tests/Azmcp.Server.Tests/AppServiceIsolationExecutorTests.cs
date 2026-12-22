@@ -71,6 +71,73 @@ public sealed class AppServiceIsolationExecutorTests
     }
 
     [Fact]
+    public async Task UnquotedRawEtagIsSafelyNormalized()
+    {
+        using var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            var response = Response(
+                HttpStatusCode.OK,
+                $"{{\"id\":\"{ResourceId}\",\"kind\":\"app\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\"}}}}");
+            response.Headers.TryAddWithoutValidation("ETag", "1DD921FFCB450E0");
+            return Task.FromResult(response);
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        var baseline = await executor.ReadBaselineAsync(
+            ResourceId,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("\"1DD921FFCB450E0\"", baseline.ETag);
+    }
+
+    [Theory]
+    [InlineData("W/\"weak\"")]
+    [InlineData("*")]
+    [InlineData("bad,value")]
+    [InlineData("bad value")]
+    public async Task UnsafeRawEtagIsRejected(string rawETag)
+    {
+        using var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            var response = Response(
+                HttpStatusCode.OK,
+                $"{{\"id\":\"{ResourceId}\",\"kind\":\"app\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\"}}}}");
+            response.Headers.TryAddWithoutValidation("ETag", rawETag);
+            return Task.FromResult(response);
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        var baseline = await executor.ReadBaselineAsync(
+            ResourceId,
+            TestContext.Current.CancellationToken);
+
+        Assert.Null(baseline.ETag);
+    }
+
+    [Fact]
+    public async Task MultipleRawEtagsAreRejected()
+    {
+        using var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            var response = Response(
+                HttpStatusCode.OK,
+                $"{{\"id\":\"{ResourceId}\",\"kind\":\"app\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\"}}}}");
+            response.Headers.TryAddWithoutValidation("ETag", ["\"one\"", "\"two\""]);
+            return Task.FromResult(response);
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        var baseline = await executor.ReadBaselineAsync(
+            ResourceId,
+            TestContext.Current.CancellationToken);
+
+        Assert.Null(baseline.ETag);
+    }
+
+    [Fact]
     public async Task FunctionAppUsesConditionalPatch()
     {
         var functionId = ResourceId.Replace("app-test", "func-test", StringComparison.Ordinal);
@@ -143,6 +210,29 @@ public sealed class AppServiceIsolationExecutorTests
             executor.DisablePublicNetworkAsync(
                 ResourceId,
                 null,
+                TestContext.Current.CancellationToken));
+        Assert.False(sent);
+    }
+
+    [Theory]
+    [InlineData("W/\"weak\"")]
+    [InlineData("*")]
+    [InlineData("unquoted")]
+    public async Task DisableRejectsUnsafeEtagBeforeSendingPatch(string etag)
+    {
+        var sent = false;
+        using var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            sent = true;
+            return Task.FromResult(Response(HttpStatusCode.OK, "{}"));
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            executor.DisablePublicNetworkAsync(
+                ResourceId,
+                etag,
                 TestContext.Current.CancellationToken));
         Assert.False(sent);
     }

@@ -269,7 +269,7 @@ the [organization RBAC guide](organization-rbac.md) to:
 
 1. define the custom role at the approved production management group or test subscription;
 2. assign it separately at that same scope; and
-3. assign it only to the dedicated isolation worker managed identity.
+3. assign it only to the dedicated single-purpose control/worker hosting managed identity.
 
 The custom role contains only `Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`. Do not use
 Website Contributor, Contributor, or Owner as a convenience shortcut. The assignment also covers
@@ -343,13 +343,14 @@ change explicitly authorizes isolation:
     "action": "confirm",
     "operationId": "<preview-operation-id>",
     "planDigest": "<preview-plan-digest>",
-    "confirmation": "APPROVE <preview-operation-id> <preview-plan-digest>"
+    "confirmation": "APPROVE NON-ATOMIC <preview-operation-id> <preview-plan-digest>"
   }
 }
 ```
 
-The App Service worker then performs one conditional PATCH and verifies `Disabled` with ARM
-readback. Poll status using the same operation ID.
+The App Service worker then performs one non-atomic PATCH after two matching ARM reads and verifies
+`Disabled` with ARM readback. `If-Match` is sent for compatibility but is not treated as Azure CAS.
+Poll status using the same operation ID.
 
 Verify:
 

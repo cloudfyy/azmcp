@@ -120,10 +120,17 @@ public sealed class IsolationService(
                 []);
         }
 
+        if (settings.ConcurrencyMode != IsolationConcurrencyMode.SingleWriterReconcile)
+        {
+            throw new ToolInputException(
+                "Isolation writes are disabled until single-writer-reconcile mode is explicitly configured.",
+                409);
+        }
+
         if (string.IsNullOrWhiteSpace(baseline.ETag))
         {
             throw new ToolInputException(
-                "ARM did not return an ETag for the App Service; a conditional isolation plan cannot be created.",
+                "ARM did not return a usable App Service ETag; an isolation plan cannot be created.",
                 409);
         }
 
@@ -147,7 +154,7 @@ public sealed class IsolationService(
                 $"az rest --method get --url '{restoreUrl}' --query properties.publicNetworkAccess -o tsv",
                 "Verify the approved retained ingress path separately, then reconcile the original operation; do not rerun confirm."
             };
-        var planDigest = HashPlan(
+        var planDigest = IsolationPlanDigest.Compute(
             operationId,
             inventoryGenerationId,
             actorId,
@@ -159,6 +166,7 @@ public sealed class IsolationService(
             selected.ResourceId,
             Field,
             baseline.Hash,
+            baseline.ETag,
             ProposedValue,
             expiresAt);
         var plan = new IsolationPreviewPlan(
@@ -206,9 +214,9 @@ public sealed class IsolationService(
             operationId,
             options.Target,
             candidates,
-            directResourceId ? ["Resource ID was verified against ARM without inventory confirmation."] : [],
+            BuildPreviewGaps(directResourceId, settings.ConcurrencyMode),
             plan,
-            $"Confirm with: APPROVE {operationId:D} {planDigest}",
+            $"Confirm with: {ExpectedConfirmation(operation)}",
             rollbackSteps);
     }
 
@@ -342,7 +350,7 @@ public sealed class IsolationService(
             operation.NextAttemptAt,
             operation.LastError);
 
-    private static void ValidateConfirmation(
+    private void ValidateConfirmation(
         IsolationOperation operation,
         string? confirmation,
         bool required)
@@ -366,7 +374,7 @@ public sealed class IsolationService(
     }
 
     private static string ExpectedConfirmation(IsolationOperation operation) =>
-        $"APPROVE {operation.OperationId:D} {operation.PlanDigest}";
+        $"APPROVE NON-ATOMIC {operation.OperationId:D} {operation.PlanDigest}";
 
     private static void ValidateActor(IsolationOperation operation, string actorId)
     {
@@ -421,23 +429,21 @@ public sealed class IsolationService(
         return candidates.Length == 1 ? candidates[0] : null;
     }
 
-    private static string HashPlan(params object?[] values)
+    private static string[] BuildPreviewGaps(bool directResourceId, string concurrencyMode)
     {
-        using var stream = new MemoryStream();
-        foreach (var value in values)
+        var gaps = new List<string>();
+        if (directResourceId)
         {
-            var bytes = Encoding.UTF8.GetBytes(value switch
-            {
-                null => string.Empty,
-                DateTimeOffset offset => offset.ToUnixTimeMilliseconds().ToString(),
-                IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
-                _ => value.ToString() ?? string.Empty
-            });
-            stream.Write(BitConverter.GetBytes(bytes.Length));
-            stream.Write(bytes);
+            gaps.Add("Resource ID was verified against ARM without inventory confirmation.");
         }
 
-        return Convert.ToHexStringLower(SHA256.HashData(stream.ToArray()));
+        if (concurrencyMode == IsolationConcurrencyMode.SingleWriterReconcile)
+        {
+            gaps.Add(
+                "NON-ATOMIC: Azure CAS is unavailable; execution relies on an externally enforced single-writer identity and post-write reconciliation.");
+        }
+
+        return [.. gaps];
     }
 
     private static bool FixedEquals(string expected, string actual)

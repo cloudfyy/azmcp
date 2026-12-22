@@ -17,8 +17,8 @@ any test assignment; the subscription-level role does not narrow inherited acces
 Both roles contain only `Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`, with no data
 actions. The assignment covers **all** App Services and Function Apps below its scope, including the
 control plane. Azure RBAC does not limit the write permission to `publicNetworkAccess`, and the
-application's protected-resource configuration is not an RBAC denial. Use a dedicated isolation
-worker identity, protect the control App Service in `Isolation__ProtectedResourceIds`, and apply
+application's protected-resource configuration is not an RBAC denial. Use a dedicated single-purpose
+control/worker hosting identity, protect the control App Service in `Isolation__ProtectedResourceIds`, and apply
 the additional controls below. The management-group assignment template rejects Tenant Root.
 
 `assignableScopes` is intentionally derived from the deployment scope
@@ -26,8 +26,9 @@ the additional controls below. The management-group assignment template rejects 
 keeps the definition, deployment command, and assignment hierarchy aligned and prevents accidental
 scope drift.
 
-Use the Microsoft Entra **object ID** of the dedicated worker managed identity or service principal,
-not its client ID or the MCP caller's identity. Run definition and assignment deployments as
+Use the Microsoft Entra **object ID** of the dedicated control/worker hosting managed identity or
+service principal, not its client ID or the MCP caller's identity. Do not assign a second unused
+Worker identity: the Worker runs in the MCP App Service process. Run definition and assignment deployments as
 separate governance operations. The deployment identity needs
 `Microsoft.Authorization/roleDefinitions/write` for the definition and
 `Microsoft.Authorization/roleAssignments/write` for the assignment at the applicable scope.
@@ -179,7 +180,7 @@ separate target, ticket, plan digest, and change-window approvals.
 
 - Use separate privileged pipelines for role definitions and assignments.
 - Require approval and review Activity Logs for assignment changes and
-  `Microsoft.Web/sites/write` by the worker identity.
+  `Microsoft.Web/sites/write` by the control/worker hosting identity.
 - Restrict the application to approved subscriptions and protected resource IDs.
 - Preserve preview, ETag baseline, explicit confirmation, audit, and ARM readback.
 - Review assignments periodically and test revocation.

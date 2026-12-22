@@ -491,7 +491,7 @@ Deploy the role definition and role assignment as two separate governance operat
 the approved production management group or the test subscription. Assign it separately at the
 same scope. The production management group must not be Tenant Root.
 
-These assignments include the control plane. The worker identity can therefore write any App
+These assignments include the control plane. The single-purpose control/worker hosting identity can therefore write any App
 Service or Function App in scope, including the control App Service; configure it in
 `Isolation__ProtectedResourceIds` as an application guard, not an Azure RBAC denial.
 
@@ -563,7 +563,7 @@ general production smoke test. Use the `operationId` and `planDigest` returned b
     "action": "confirm",
     "operationId": "<preview-operation-id>",
     "planDigest": "<preview-plan-digest>",
-    "confirmation": "APPROVE <preview-operation-id> <preview-plan-digest>"
+    "confirmation": "APPROVE NON-ATOMIC <preview-operation-id> <preview-plan-digest>"
   }
 }
 ```

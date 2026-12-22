@@ -356,7 +356,7 @@ public sealed class HttpProtocolTests()
             Arg.Any<CancellationToken>());
         await isolation.Received(1).ExecuteAsync(
             Arg.Is<IsolateOptions>(options =>
-                options.Confirmation == $"APPROVE {operationId:D} {digest}"),
+                options.Confirmation == $"APPROVE NON-ATOMIC {operationId:D} {digest}"),
             Arg.Any<string>(),
             Arg.Any<CancellationToken>());
     }
@@ -466,6 +466,7 @@ public sealed class HttpProtocolTests()
                 ["Isolation:LogToPostgres"] = "false",
                 ["Isolation:PostgresHost"] = "postgres.example.test",
                 ["Isolation:PostgresUsername"] = "control-principal",
+                ["Isolation:ConcurrencyMode"] = "single-writer-reconcile",
                 ["Isolation:ProtectedResourceIds:0"] =
                     "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Automation/automationAccounts/aa-scanner",
                 ["Isolation:ProtectedResourceIds:1"] =
@@ -608,7 +609,7 @@ public sealed class HttpProtocolTests()
                 digest,
                 DateTimeOffset.UtcNow.AddMinutes(10),
                 ["az rest --method patch --url 'restore'"]),
-            $"Confirm with: APPROVE {operationId:D} {digest}",
+            $"Confirm with: APPROVE NON-ATOMIC {operationId:D} {digest}",
             ["az rest --method patch --url 'restore'"]);
 
     private static IsolateResult Queued(Guid operationId) =>

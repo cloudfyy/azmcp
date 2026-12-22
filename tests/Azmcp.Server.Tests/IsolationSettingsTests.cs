@@ -84,6 +84,18 @@ public sealed class IsolationSettingsTests
         Assert.Contains("must not exceed", error.Message);
     }
 
+    [Fact]
+    public void InvalidConcurrencyModeIsRejected()
+    {
+        var values = Enabled("HostingEnvironmentIdentity");
+        values["Isolation:ConcurrencyMode"] = "force";
+
+        var error = Assert.Throws<ToolInputException>(() =>
+            IsolationSettings.Load(Configuration(values)));
+
+        Assert.Contains("ConcurrencyMode", error.Message, StringComparison.Ordinal);
+    }
+
     private static Dictionary<string, string?> Enabled(
         string strategy,
         bool includeTarget = true)

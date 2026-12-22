@@ -105,6 +105,50 @@ public sealed class IsolationServiceTests
             .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task DisabledConcurrencyModeAllowsReadOnlyCheckButRejectsExecutablePlan()
+    {
+        var (service, repository, executor) = CreateService(
+            concurrencyMode: IsolationConcurrencyMode.Disabled);
+        repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
+            .Returns(Lookup(FirstResourceId));
+        executor.ReadBaselineAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Baseline());
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(Preview(), Actor, TestContext.Current.CancellationToken));
+
+        Assert.Equal(409, error.Status);
+        Assert.Contains("disabled", error.Message, StringComparison.OrdinalIgnoreCase);
+        await repository.DidNotReceiveWithAnyArgs()
+            .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task SingleWriterPreviewRequiresExplicitNonAtomicConfirmation()
+    {
+        var (service, repository, executor) = CreateService(
+            concurrencyMode: IsolationConcurrencyMode.SingleWriterReconcile);
+        repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
+            .Returns(Lookup(FirstResourceId));
+        executor.ReadBaselineAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Baseline());
+        IsolationOperation? stored = null;
+        repository.CreatePreviewAsync(
+                Arg.Do<IsolationOperation>(operation => stored = operation),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        var result = await service.ExecuteAsync(
+            Preview(), Actor, TestContext.Current.CancellationToken);
+
+        Assert.NotNull(stored);
+        Assert.Contains(result.Gaps, gap => gap.Contains("NON-ATOMIC", StringComparison.Ordinal));
+        Assert.Equal(
+            $"Confirm with: APPROVE NON-ATOMIC {stored!.OperationId:D} {stored.PlanDigest}",
+            result.Outcome);
+    }
+
     [Theory]
     [InlineData(ControlAppResourceId)]
     [InlineData(AutomationResourceId)]
@@ -281,6 +325,28 @@ public sealed class IsolationServiceTests
             .QueueAsync(Guid.Empty, TestContext.Current.CancellationToken);
         await executor.DidNotReceiveWithAnyArgs()
             .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task DisabledModeStillRejectsLegacyAtomicConfirmationText()
+    {
+        var (service, repository, _) = CreateService(
+            concurrencyMode: IsolationConcurrencyMode.Disabled);
+        var operation = Operation();
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+        var options = Confirm(operation) with
+        {
+            Confirmation = $"APPROVE {operation.OperationId:D} {operation.PlanDigest}"
+        };
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(options, Actor, TestContext.Current.CancellationToken));
+
+        Assert.Equal(409, error.Status);
+        Assert.Contains("APPROVE NON-ATOMIC", error.Message, StringComparison.Ordinal);
+        await repository.DidNotReceiveWithAnyArgs()
+            .QueueAsync(Guid.Empty, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -470,7 +536,8 @@ public sealed class IsolationServiceTests
         IsolationService Service,
         IIsolationRepository Repository,
         IAppServiceIsolationExecutor Executor) CreateService(
-        string[]? protectedResourceIds = null)
+        string[]? protectedResourceIds = null,
+        string concurrencyMode = IsolationConcurrencyMode.SingleWriterReconcile)
     {
         var repository = Substitute.For<IIsolationRepository>();
         var executor = Substitute.For<IAppServiceIsolationExecutor>();
@@ -487,7 +554,8 @@ public sealed class IsolationServiceTests
                 ControlAppResourceId.ToLowerInvariant(),
                 AutomationResourceId.ToLowerInvariant(),
                 PostgresResourceId.ToLowerInvariant()
-            ]);
+            ],
+            ConcurrencyMode: concurrencyMode);
         return (
             new IsolationService(
                 cloud,
@@ -509,7 +577,9 @@ public sealed class IsolationServiceTests
         bool includeConfirmation = true) => new(
         "confirm", null, null, null, null, null, null, operation.OperationId,
         digest ?? operation.PlanDigest,
-        includeConfirmation ? $"APPROVE {operation.OperationId:D} {operation.PlanDigest}" : null);
+        includeConfirmation
+            ? $"APPROVE NON-ATOMIC {operation.OperationId:D} {operation.PlanDigest}"
+            : null);
 
     private static IsolateOptions Status(IsolationOperation operation) => new(
         "status", null, null, null, null, null, null, operation.OperationId, null, null);

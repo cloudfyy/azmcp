@@ -57,6 +57,18 @@ public sealed class IsolateOptionsTests
     }
 
     [Fact]
+    public void ConfirmCanonicalizesUppercaseSha256()
+    {
+        var options = Parse(
+            $$"""
+            {"action":"confirm","operationId":"{{Guid.NewGuid():D}}",
+             "planDigest":"{{new string('A', 64)}}"}
+            """);
+
+        Assert.Equal(new string('a', 64), options.PlanDigest);
+    }
+
+    [Fact]
     public void ConfirmCanOmitConfirmationForElicitation()
     {
         var options = Parse(

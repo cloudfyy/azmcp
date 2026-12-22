@@ -235,7 +235,7 @@ public sealed class PostgresIsolationRepository(
                             (operation.status = 'Queued'
                              AND operation.next_attempt_at <= now())
                             OR
-                            (operation.status IN ('Running', 'Verifying')
+                               (operation.status = 'Running'
                              AND (operation.lease_expires_at IS NULL
                                   OR operation.lease_expires_at <= now()))
                           )
@@ -244,7 +244,7 @@ public sealed class PostgresIsolationRepository(
                             FROM isolation.operations active
                             WHERE active.resource_id = operation.resource_id
                               AND active.operation_id <> operation.operation_id
-                              AND active.status IN ('Running', 'Verifying')
+                              AND (active.status IN ('Running', 'Verifying', 'ManualRequired'))
                           )
                     ORDER BY
                         CASE WHEN operation.status = 'Queued' THEN 1 ELSE 0 END,
@@ -285,7 +285,7 @@ public sealed class PostgresIsolationRepository(
                             FROM isolation.operations
                             WHERE resource_id = @resourceId
                               AND operation_id <> @operationId
-                              AND status IN ('Running', 'Verifying')
+                              AND (status IN ('Running', 'Verifying', 'ManualRequired'))
                         )
                         """;
                     active.Parameters.AddWithValue("resourceId", operation.ResourceId);
@@ -365,6 +365,7 @@ public sealed class PostgresIsolationRepository(
             WHERE operation_id = @operationId
               AND status = 'Running'
               AND lease_owner = @leaseOwner
+              AND lease_expires_at > now()
             """;
         command.Parameters.AddWithValue("operationId", operationId);
         command.Parameters.AddWithValue("leaseOwner", leaseOwner);
@@ -393,7 +394,7 @@ public sealed class PostgresIsolationRepository(
                 lease_expires_at = NULL,
                 next_attempt_at = NULL
             WHERE operation_id = @operationId
-              AND status IN ('Running', 'Verifying')
+              AND (status IN ('Running', 'Verifying'))
               AND lease_owner = @leaseOwner
             RETURNING target, ticket, resource_id, completed_at, status, outcome,
                       public_network_access_before, manual_rollback_steps::text
@@ -441,7 +442,7 @@ public sealed class PostgresIsolationRepository(
                 lease_expires_at = NULL,
                 verifying_at = NULL
             WHERE operation_id = @operationId
-              AND status IN ('Running', 'Verifying')
+              AND (status = 'Running')
               AND lease_owner = @leaseOwner
             """;
         command.Parameters.AddWithValue("operationId", operationId);
