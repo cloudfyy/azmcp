@@ -66,8 +66,28 @@ public sealed record IsolationSettings(
         return settings;
     }
 
-    public bool IsProtectedResource(string resourceId) =>
-        ProtectedResourceIds.Contains(AzureResourceId.Normalize(resourceId), StringComparer.Ordinal);
+    public bool IsProtectedResource(string resourceId)
+    {
+        var normalizedResourceId = AzureResourceId.Normalize(resourceId);
+        return ProtectedResourceIds.Any(
+            protectedResourceId =>
+                AzureResourceId.Normalize(protectedResourceId).Equals(
+                    normalizedResourceId,
+                    StringComparison.Ordinal));
+    }
+
+    public string? GetProtectionViolation(string resourceId) =>
+        IsProtectedResource(resourceId)
+            ? "The requested resource is protected control-plane infrastructure and cannot be isolated."
+            : null;
+
+    public void EnsureCanIsolate(string resourceId)
+    {
+        if (GetProtectionViolation(resourceId) is { } violation)
+        {
+            throw new ToolInputException(violation, 403);
+        }
+    }
 
     public void Validate(string? authenticationStrategy)
     {

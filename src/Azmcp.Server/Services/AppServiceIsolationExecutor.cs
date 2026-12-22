@@ -62,6 +62,8 @@ public sealed class AppServiceIsolationExecutor(
         string? baselineETag,
         CancellationToken cancellationToken)
     {
+        settings.EnsureCanIsolate(resourceId);
+
         using var request = await CreateRequestAsync(
             HttpMethod.Patch,
             resourceId,

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using Azmcp.Server.Authentication;
+using Azmcp.Server.Models;
 using Azmcp.Server.Services;
 using Azure.Core;
 using Microsoft.Extensions.Configuration;
@@ -146,9 +147,32 @@ public sealed class AppServiceIsolationExecutorTests
         Assert.False(sent);
     }
 
+    [Fact]
+    public async Task DisableRejectsProtectedResourceBeforeSendingPatch()
+    {
+        var sent = false;
+        using var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            sent = true;
+            return Task.FromResult(Response(HttpStatusCode.OK, "{}"));
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client, protectedResourceIds: [ResourceId.ToUpperInvariant()]);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            executor.DisablePublicNetworkAsync(
+                ResourceId,
+                "\"123\"",
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(403, error.Status);
+        Assert.False(sent);
+    }
+
     private static AppServiceIsolationExecutor CreateExecutor(
         HttpClient client,
-        List<string>? scopes = null)
+        List<string>? scopes = null,
+        string[]? protectedResourceIds = null)
     {
         var provider = Substitute.For<IAzureTokenCredentialProvider>();
         provider.GetCredentialAsync(Arg.Any<CancellationToken>())
@@ -170,7 +194,7 @@ public sealed class AppServiceIsolationExecutorTests
             "2024-04-01",
             TimeSpan.FromHours(1),
             TimeSpan.FromMinutes(10),
-            [ResourceId]);
+            protectedResourceIds ?? ["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control"]);
         return new(provider, factory, cloud, settings);
     }
 

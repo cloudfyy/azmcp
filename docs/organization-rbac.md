@@ -21,6 +21,11 @@ application's protected-resource configuration is not an RBAC denial. Use a dedi
 worker identity, protect the control App Service in `Isolation__ProtectedResourceIds`, and apply
 the additional controls below. The management-group assignment template rejects Tenant Root.
 
+`assignableScopes` is intentionally derived from the deployment scope
+(`managementGroup().id` or `subscription().id`) rather than exposed as a free-form parameter. This
+keeps the definition, deployment command, and assignment hierarchy aligned and prevents accidental
+scope drift.
+
 Use the Microsoft Entra **object ID** of the dedicated worker managed identity or service principal,
 not its client ID or the MCP caller's identity. Run definition and assignment deployments as
 separate governance operations. The deployment identity needs

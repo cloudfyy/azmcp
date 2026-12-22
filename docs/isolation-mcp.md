@@ -70,6 +70,12 @@ high-privilege deployment pipeline, protected-resource configuration, and the
 resources and restricts the PATCH body to `publicNetworkAccess`; these application guards are not
 Azure RBAC denials.
 
+The control-plane deployment derives the Automation Account, PostgreSQL Flexible Server, and
+control App Service resource IDs and writes them to `Isolation:ProtectedResourceIds`. Operators can
+add exact resource IDs through `additionalProtectedResourceIds`. A shared protected-resource guard
+runs at confirmation, in the Worker before ARM access, and immediately before the ARM PATCH, so a
+protected control-plane resource cannot be isolated if configuration changes after preview.
+
 ## Entra permissions
 
 The HTTP MCP endpoint retains the existing:

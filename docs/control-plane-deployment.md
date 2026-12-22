@@ -326,7 +326,7 @@ az webapp config appsettings list `
   --subscription $SubscriptionId `
   --resource-group $ResourceGroupName `
   --name $ControlWebAppName `
-  --query "[?name=='Isolation__Enabled' || name=='Isolation__WorkerEnabled' || name=='Isolation__PostgresHost' || name=='Isolation__PostgresDatabase' || name=='Isolation__PostgresUsername' || name=='Isolation__Notification__Enabled' || name=='AzureAuth__Cloud'].{name:name,value:value}" `
+  --query "[?name=='Isolation__Enabled' || name=='Isolation__WorkerEnabled' || name=='Isolation__PostgresHost' || name=='Isolation__PostgresDatabase' || name=='Isolation__PostgresUsername' || starts_with(name, 'Isolation__ProtectedResourceIds__') || name=='Isolation__Notification__Enabled' || name=='AzureAuth__Cloud'].{name:name,value:value}" `
   --output table
 ```
 
@@ -336,6 +336,8 @@ The committed parameter file currently expects:
 - `Isolation__WorkerEnabled=true`;
 - `Isolation__PostgresDatabase` matches `$PostgresDatabaseName`;
 - `Isolation__PostgresUsername` matches `$ControlPostgresPrincipalName`;
+- the `Isolation__ProtectedResourceIds__*` settings contain the PostgreSQL server, Automation
+  Account, and control App Service resource IDs;
 - `Isolation__Notification__Enabled=false`;
 - `AzureAuth__Cloud=AzureChina`.
 - `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`.

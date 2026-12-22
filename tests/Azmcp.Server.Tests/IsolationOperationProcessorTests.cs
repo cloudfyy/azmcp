@@ -243,6 +243,26 @@ public sealed class IsolationOperationProcessorTests
     }
 
     [Fact]
+    public async Task ProtectedTargetFailsWithoutArmReadOrWrite()
+    {
+        var (processor, repository, executor) = CreateProcessor([ResourceId.ToUpperInvariant()]);
+        var operation = Operation();
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.Failed,
+            Arg.Is<string>(message => message.Contains("protected", StringComparison.OrdinalIgnoreCase)),
+            Arg.Any<CancellationToken>());
+        await executor.DidNotReceiveWithAnyArgs()
+            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+        await executor.DidNotReceiveWithAnyArgs()
+            .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
     public async Task LostLeaseStopsBeforePatch()
     {
         var (processor, repository, executor) = CreateProcessor();
@@ -265,7 +285,8 @@ public sealed class IsolationOperationProcessorTests
     private static (
         IsolationOperationProcessor Processor,
         IIsolationRepository Repository,
-        IAppServiceIsolationExecutor Executor) CreateProcessor()
+        IAppServiceIsolationExecutor Executor) CreateProcessor(
+        string[]? protectedResourceIds = null)
     {
         var repository = Substitute.For<IIsolationRepository>();
         repository.BeginVerifyingAsync(
@@ -297,7 +318,7 @@ public sealed class IsolationOperationProcessorTests
             "2024-04-01",
             TimeSpan.FromHours(1),
             TimeSpan.FromMinutes(10),
-            [ResourceId],
+            protectedResourceIds ?? ["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control"],
             WorkerMaxAttempts: 3);
         return (
             new IsolationOperationProcessor(

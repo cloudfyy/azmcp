@@ -225,6 +225,11 @@ public sealed class IsolationService(
             throw new ToolInputException("The isolation preview belongs to a different caller.", 403);
         }
 
+        if (operation.Status == IsolationOperationStatus.PendingApproval)
+        {
+            settings.EnsureCanIsolate(operation.ResourceId);
+        }
+
         if (!FixedEquals(operation.PlanDigest, options.PlanDigest!))
         {
             throw new ToolInputException("The confirmation planDigest does not match the preview.", 409);

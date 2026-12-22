@@ -19,6 +19,17 @@ public sealed class IsolationOperationProcessor(
             throw new InvalidOperationException("A claimed isolation operation must have a lease owner.");
         }
 
+        var protectionViolation = settings.GetProtectionViolation(operation.ResourceId);
+        if (protectionViolation is not null)
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.Failed,
+                $"{protectionViolation} No isolation read or write was attempted.",
+                cancellationToken);
+            return;
+        }
+
         if (operation.AttemptCount > settings.WorkerMaxAttempts)
         {
             await CompleteAsync(

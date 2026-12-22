@@ -303,6 +303,25 @@ public sealed class IsolationServiceTests
     }
 
     [Fact]
+    public async Task ConfirmRejectsTargetThatBecameProtectedAfterPreview()
+    {
+        var (service, repository, _) = CreateService([FirstResourceId.ToUpperInvariant()]);
+        var operation = Operation();
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Confirm(operation),
+                Actor,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(403, error.Status);
+        await repository.DidNotReceiveWithAnyArgs()
+            .QueueAsync(Guid.Empty, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
     public async Task ConfirmQueuesWithoutCallingArm()
     {
         var (service, repository, executor) = CreateService();
@@ -450,7 +469,8 @@ public sealed class IsolationServiceTests
     private static (
         IsolationService Service,
         IIsolationRepository Repository,
-        IAppServiceIsolationExecutor Executor) CreateService()
+        IAppServiceIsolationExecutor Executor) CreateService(
+        string[]? protectedResourceIds = null)
     {
         var repository = Substitute.For<IIsolationRepository>();
         var executor = Substitute.For<IAppServiceIsolationExecutor>();
@@ -463,7 +483,7 @@ public sealed class IsolationServiceTests
             "2024-04-01",
             TimeSpan.FromHours(1),
             TimeSpan.FromMinutes(10),
-            [
+            protectedResourceIds ?? [
                 ControlAppResourceId.ToLowerInvariant(),
                 AutomationResourceId.ToLowerInvariant(),
                 PostgresResourceId.ToLowerInvariant()

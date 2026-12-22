@@ -32,7 +32,7 @@ Values shown for `appsettings.json` are the committed defaults.
 | `Isolation:PostgresHost` | `Isolation__PostgresHost` | empty | Azure PostgreSQL Flexible Server FQDN used by the control service. |
 | `Isolation:PostgresDatabase` | `Isolation__PostgresDatabase` | `inventory` | Inventory and isolation-operation database. |
 | `Isolation:PostgresUsername` | `Isolation__PostgresUsername` | empty | PostgreSQL Entra principal for the control App Service identity. |
-| `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Exact control-plane resource IDs that `isolate` must never target. Include the Automation Account, PostgreSQL server, and control App Service. |
+| `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Configurable exact resource-ID blocklist used to protect control-plane resources from `isolate`. Include the Automation Account, PostgreSQL server, and control App Service. The control-plane Bicep derives all three IDs automatically. |
 | `Isolation:LogToPostgres` | `Isolation__LogToPostgres` | `true` | Writes structured Serilog events to `isolation.service_logs` when isolation is enabled. |
 | `Isolation:Notification:Enabled` | `Isolation__Notification__Enabled` | `false` | Enables terminal-operation email only when at least one recipient is configured. |
 | `Isolation:Notification:SenderUserId` | `Isolation__Notification__SenderUserId` | empty | Microsoft 365 sender mailbox UPN/email or object ID. |
