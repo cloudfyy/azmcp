@@ -50,7 +50,7 @@ public sealed class AppServiceIsolationExecutor(
 
         var id = document.RootElement.GetProperty("id").GetString()
             ?? throw new InvalidOperationException("App Service GET returned no resource ID.");
-        var etag = response.Headers.ETag?.Tag;
+        var etag = ReadETag(response);
         var hash = Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes(string.Join('\n',
                 AzureResourceId.Normalize(id), kind, publicNetworkAccess, state))));
@@ -117,5 +117,36 @@ public sealed class AppServiceIsolationExecutor(
 
         await response.Content.CopyToAsync(Stream.Null);
         throw new ArmRequestException((int)response.StatusCode, operation);
+    }
+
+    private static string? ReadETag(HttpResponseMessage response)
+    {
+        if (response.Headers.ETag is { } parsed)
+        {
+            return parsed.Tag;
+        }
+
+        if (!response.Headers.TryGetValues("ETag", out var values))
+        {
+            return null;
+        }
+
+        var raw = values.FirstOrDefault()?.Trim();
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var isWeak = raw.StartsWith("W/", StringComparison.OrdinalIgnoreCase);
+        var opaqueTag = isWeak ? raw[2..].Trim() : raw;
+        if (opaqueTag.Contains('"', StringComparison.Ordinal)
+            || !EntityTagHeaderValue.TryParse($"\"{opaqueTag}\"", out parsed))
+        {
+            return null;
+        }
+
+        return isWeak
+            ? new EntityTagHeaderValue(parsed.Tag, isWeak: true).Tag
+            : parsed.Tag;
     }
 }

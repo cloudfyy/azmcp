@@ -71,6 +71,28 @@ public sealed class AppServiceIsolationExecutorTests
     }
 
     [Fact]
+    public async Task UnquotedArmEtagIsNormalizedForConditionalWrite()
+    {
+        using var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var response = Response(
+                HttpStatusCode.OK,
+                $"{{\"id\":\"{ResourceId}\",\"kind\":\"app\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\"}}}}");
+            response.Headers.TryAddWithoutValidation("ETag", "1DD91E43434DBF5");
+            return Task.FromResult(response);
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        var baseline = await executor.ReadBaselineAsync(
+            ResourceId,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("\"1DD91E43434DBF5\"", baseline.ETag);
+    }
+
+    [Fact]
     public async Task FunctionAppUsesConditionalPatch()
     {
         var functionId = ResourceId.Replace("app-test", "func-test", StringComparison.Ordinal);
