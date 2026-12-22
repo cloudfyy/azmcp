@@ -130,6 +130,30 @@ exact operation ID, digest, and `APPROVE ...` text returned by preview only afte
 `confirm` is idempotent. Reusing the same operation returns the original `Queued`, `Running`, or
 terminal status.
 
+## Query and cancel operations
+
+Query the caller's operations by IP address, hostname, or exact resource ID:
+
+```text
+Use azmcp-resource-quarantine to query operations for:
+<IP-hostname-or-resource-ID>
+
+Return no more than 20 newest operations and show them as a table with operation ID, target,
+resource ID, ticket, status, cancellable, created time, and completed time.
+Do not modify any resource or operation.
+```
+
+To cancel a task that is still `PendingApproval` or `Queued`:
+
+```text
+Use azmcp-resource-quarantine to cancel operation <operation-id>.
+Use reason: <audit-reason>.
+Do not repeat the cancellation if the result is already Cancelled.
+```
+
+Do not attempt cancellation after `Running` begins. Terminal operations, including `Isolated`,
+cannot be cancelled.
+
 ## Observe the worker
 
 Call the same `isolate` tool with `action=status` and the operation ID. Polling is read-only and

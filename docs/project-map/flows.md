@@ -186,7 +186,37 @@ sequenceDiagram
 
 状态查询不写 Azure，也不改变队列状态。
 
-## 6. 终态通知
+## 6. 任务取消与条件查询
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client as MCP Client
+    participant API as IsolateCommand
+    participant Service as IsolationService
+    participant PG as PostgreSQL
+
+    Client->>API: isolate(action=cancel, operationId, reason?)
+    API->>Service: CancelAsync(actor_id)
+    Service->>PG: SELECT operation
+    PG-->>Service: 当前状态
+    Service->>Service: 校验 actor_id 和状态
+    Service->>PG: PendingApproval/Queued -> Cancelled
+    PG-->>Service: 原子更新结果
+    Service-->>Client: Cancelled
+
+    Client->>API: isolate(action=query, target, status?, limit?)
+    API->>Service: QueryAsync(actor_id)
+    Service->>PG: actor_id + target 精确过滤
+    PG-->>Service: 最新操作摘要
+    Service-->>Client: operations 数组，可渲染为表格
+```
+
+`Running`、`Verifying` 和所有终态不允许取消。查询只返回当前 `actor_id` 创建的操作。
+Client Credential 调用者的 `actor_id` 对应租户中的服务主体；共享同一服务主体的 Agent
+共享任务命名空间。
+
+## 7. 终态通知
 
 ```mermaid
 sequenceDiagram
@@ -224,6 +254,8 @@ stateDiagram-v2
     [*] --> PendingApproval: preview 持久化
     PendingApproval --> Queued: confirm 批准
     PendingApproval --> Failed: 预览过期
+    PendingApproval --> Cancelled: cancel
+    Queued --> Cancelled: cancel
     Queued --> Running: Worker 取得租约
     Running --> Verifying: 基线一致，准备 PATCH
     Running --> Queued: 瞬时读失败并退避
@@ -234,6 +266,7 @@ stateDiagram-v2
     Verifying --> Queued: 明确瞬时失败且基线未变
     Verifying --> Failed: 明确永久失败
     Verifying --> ManualRequired: 并发冲突或结果未知
+    Cancelled --> [*]
     Isolated --> [*]
     Failed --> [*]
     ManualRequired --> [*]

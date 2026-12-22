@@ -24,7 +24,10 @@ public sealed class IsolationService(
             "preview" => PreviewAsync(options, actorId, cancellationToken),
             "confirm" => ConfirmAsync(options, actorId, cancellationToken),
             "status" => StatusAsync(options, actorId, cancellationToken),
-            _ => throw new ToolInputException("action must be preview, confirm, or status.")
+            "cancel" => CancelAsync(options, actorId, cancellationToken),
+            "query" => QueryAsync(options, actorId, cancellationToken),
+            _ => throw new ToolInputException(
+                "action must be preview, confirm, status, cancel, or query.")
         };
 
     private async Task<IsolateResult> PreviewAsync(
@@ -218,12 +221,10 @@ public sealed class IsolationService(
         CancellationToken cancellationToken)
     {
         EnsureEnabled();
-        var operation = await repository.GetOperationAsync(options.OperationId!.Value, cancellationToken)
-            ?? throw new ToolInputException("The isolation operation does not exist.", 404);
-        if (!operation.ActorId.Equals(actorId, StringComparison.Ordinal))
-        {
-            throw new ToolInputException("The isolation preview belongs to a different caller.", 403);
-        }
+        var operation = await GetOwnedOperationAsync(
+            options.OperationId!.Value,
+            actorId,
+            cancellationToken);
 
         if (operation.Status == IsolationOperationStatus.PendingApproval)
         {
@@ -259,8 +260,10 @@ public sealed class IsolationService(
 
         if (!await repository.QueueAsync(operation.OperationId, cancellationToken))
         {
-            operation = await repository.GetOperationAsync(operation.OperationId, cancellationToken)
-                ?? throw new InvalidOperationException("The queued isolation operation disappeared.");
+            operation = await GetOwnedOperationAsync(
+                operation.OperationId,
+                actorId,
+                cancellationToken);
             if (operation.Status == IsolationOperationStatus.PendingApproval)
             {
                 if (DateTimeOffset.UtcNow >= operation.ExpiresAt)
@@ -278,8 +281,10 @@ public sealed class IsolationService(
             return OperationResult(operation, "confirm");
         }
 
-        operation = await repository.GetOperationAsync(operation.OperationId, cancellationToken)
-            ?? throw new InvalidOperationException("The queued isolation operation disappeared.");
+        operation = await GetOwnedOperationAsync(
+            operation.OperationId,
+            actorId,
+            cancellationToken);
         logger.LogInformation(
             "Isolation operation queued. OperationId={OperationId} TargetResourceId={TargetResourceId}",
             operation.OperationId, operation.ResourceId);
@@ -292,11 +297,118 @@ public sealed class IsolationService(
         CancellationToken cancellationToken)
     {
         EnsureEnabled();
-        var operation = await repository.GetOperationAsync(options.OperationId!.Value, cancellationToken)
-            ?? throw new ToolInputException("The isolation operation does not exist.", 404);
-        ValidateActor(operation, actorId);
+        var operation = await GetOwnedOperationAsync(
+            options.OperationId!.Value,
+            actorId,
+            cancellationToken);
         return OperationResult(operation, "status");
     }
+
+    private async Task<IsolateResult> CancelAsync(
+        IsolateOptions options,
+        string actorId,
+        CancellationToken cancellationToken)
+    {
+        EnsureEnabled();
+        var operation = await GetOwnedOperationAsync(
+            options.OperationId!.Value,
+            actorId,
+            cancellationToken);
+        if (operation.Status == IsolationOperationStatus.Cancelled)
+        {
+            return OperationResult(operation, "cancel");
+        }
+
+        EnsureCancellable(operation);
+        var outcome = options.Reason is null
+            ? "Cancelled by the operation owner before execution."
+            : $"Cancelled by the operation owner before execution: {options.Reason}";
+        if (!await repository.CancelAsync(
+                operation.OperationId,
+                actorId,
+                outcome,
+                cancellationToken))
+        {
+            operation = await GetOwnedOperationAsync(
+                operation.OperationId,
+                actorId,
+                cancellationToken);
+            if (operation.Status == IsolationOperationStatus.Cancelled)
+            {
+                return OperationResult(operation, "cancel");
+            }
+
+            EnsureCancellable(operation);
+            throw new ToolInputException(
+                "The isolation operation could not be cancelled. Query its latest status and retry only if it remains queued.",
+                409);
+        }
+
+        operation = await GetOwnedOperationAsync(
+            operation.OperationId,
+            actorId,
+            cancellationToken);
+        logger.LogInformation(
+            "Isolation operation cancelled. OperationId={OperationId} TargetResourceId={TargetResourceId}",
+            operation.OperationId, operation.ResourceId);
+        return OperationResult(operation, "cancel");
+    }
+
+    private async Task<IsolateResult> QueryAsync(
+        IsolateOptions options,
+        string actorId,
+        CancellationToken cancellationToken)
+    {
+        EnsureEnabled();
+        var operations = await repository.QueryOperationsAsync(
+            actorId,
+            options.Target!,
+            options.OperationStatus,
+            options.Limit ?? 20,
+            cancellationToken);
+        foreach (var operation in operations)
+        {
+            ValidateActor(operation, actorId);
+        }
+
+        var summaries = operations
+            .Select(IsolationOperationSummary.FromOperation)
+            .ToArray();
+        logger.LogInformation(
+            "Isolation operations queried. Status={Status} Limit={Limit} Count={Count}",
+            options.OperationStatus ?? "Any",
+            options.Limit,
+            summaries.Length);
+        return new IsolateResult(
+            "query",
+            "query-results",
+            null,
+            options.Target,
+            [],
+            [],
+            null,
+            $"Found {summaries.Length} isolation operation(s).",
+            [],
+            Operations: summaries);
+    }
+
+    private async Task<IsolationOperation> GetOwnedOperationAsync(
+        Guid operationId,
+        string actorId,
+        CancellationToken cancellationToken)
+    {
+        var operation = await GetOperationAsync(
+            operationId,
+            cancellationToken);
+        ValidateActor(operation, actorId);
+        return operation;
+    }
+
+    private async Task<IsolationOperation> GetOperationAsync(
+        Guid operationId,
+        CancellationToken cancellationToken) =>
+        await repository.GetOperationAsync(operationId, cancellationToken)
+        ?? throw new ToolInputException("The isolation operation does not exist.", 404);
 
     private IsolateResult ApprovalRequiredResult(IsolationOperation operation) =>
         new(
@@ -333,7 +445,9 @@ public sealed class IsolationService(
             [],
             null,
             operation.Outcome ?? $"Operation is {operation.Status}.",
-            operation.ManualRollbackSteps,
+            operation.Status == IsolationOperationStatus.Cancelled
+                ? []
+                : operation.ManualRollbackSteps,
             operation.QueuedAt,
             operation.StartedAt,
             operation.VerifyingAt,
@@ -341,6 +455,25 @@ public sealed class IsolationService(
             operation.AttemptCount,
             operation.NextAttemptAt,
             operation.LastError);
+
+    private static void EnsureCancellable(IsolationOperation operation)
+    {
+        if (IsolationOperationStatus.CanCancel(operation.Status))
+        {
+            return;
+        }
+
+        if (IsolationOperationStatus.IsTerminal(operation.Status))
+        {
+            throw new ToolInputException(
+                $"The isolation operation is already in terminal status '{operation.Status}' and cannot be cancelled.",
+                409);
+        }
+
+        throw new ToolInputException(
+            $"The isolation operation is already in progress with status '{operation.Status}' and cannot be safely cancelled.",
+            409);
+    }
 
     private static void ValidateConfirmation(
         IsolationOperation operation,

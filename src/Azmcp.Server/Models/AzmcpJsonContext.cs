@@ -9,6 +9,7 @@ namespace Azmcp.Server.Models;
 [JsonSerializable(typeof(IsolateResult))]
 [JsonSerializable(typeof(IsolationCandidate))]
 [JsonSerializable(typeof(IsolationPreviewPlan))]
+[JsonSerializable(typeof(IsolationOperationSummary))]
 [JsonSerializable(typeof(IsolationNotification))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(ToolErrorResult))]

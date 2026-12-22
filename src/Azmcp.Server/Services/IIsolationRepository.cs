@@ -10,6 +10,19 @@ public interface IIsolationRepository
 
     Task<IsolationOperation?> GetOperationAsync(Guid operationId, CancellationToken cancellationToken);
 
+    Task<IReadOnlyList<IsolationOperation>> QueryOperationsAsync(
+        string actorId,
+        string target,
+        string? operationStatus,
+        int limit,
+        CancellationToken cancellationToken);
+
+    Task<bool> CancelAsync(
+        Guid operationId,
+        string actorId,
+        string outcome,
+        CancellationToken cancellationToken);
+
     Task<bool> QueueAsync(Guid operationId, CancellationToken cancellationToken);
 
     Task<bool> ExpirePreviewAsync(

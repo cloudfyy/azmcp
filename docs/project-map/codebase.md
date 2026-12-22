@@ -86,8 +86,8 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `IsolateOptions.cs` | `preview`、`confirm`、`status` 的严格输入解析 |
-| `IsolationModels.cs` | 候选、计划、操作、结果和 ARM 基线记录 |
+| `IsolateOptions.cs` | `preview`、`confirm`、`status`、`cancel`、`query` 的严格输入解析 |
+| `IsolationModels.cs` | 候选、计划、操作、查询摘要、结果和 ARM 基线记录 |
 | `IsolationOperationStatus.cs` | 持久化状态常量 |
 | `NotificationModels.cs` | 通知记录与状态 |
 | `AzureResourceId.cs` | 资源 ID 规范化和 `Microsoft.Web/sites` 校验 |
@@ -97,8 +97,8 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `IsolationService.cs` | 业务编排：库存查找、计划摘要、批准绑定、入队、状态查询 |
-| `PostgresIsolationRepository.cs` | 库存读取、操作持久化、租约、终态事务和通知 Outbox |
+| `IsolationService.cs` | 业务编排：库存查找、计划摘要、批准绑定、入队、状态查询、取消和查询 |
+| `PostgresIsolationRepository.cs` | 库存读取、原子取消、调用者范围查询、操作持久化、租约、终态事务和通知 Outbox |
 | `AppServiceIsolationExecutor.cs` | ARM GET、只修改一个字段的条件 PATCH、回读基线 |
 | `IsolationWorker.cs` | 轮询并领取待执行操作 |
 | `IsolationOperationProcessor.cs` | 基线核对、写入、回读、重试、失败对账 |

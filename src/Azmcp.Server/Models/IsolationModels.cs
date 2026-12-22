@@ -76,6 +76,44 @@ public sealed record IsolationOperation(
     string? LeaseOwner = null,
     DateTimeOffset? LeaseExpiresAt = null);
 
+public sealed record IsolationOperationSummary(
+    Guid OperationId,
+    string Target,
+    string? Hostname,
+    string ResourceId,
+    string Ticket,
+    string Status,
+    bool Cancellable,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset ExpiresAt,
+    DateTimeOffset? QueuedAt,
+    DateTimeOffset? StartedAt,
+    DateTimeOffset? VerifyingAt,
+    DateTimeOffset? CompletedAt,
+    int AttemptCount,
+    string? Outcome,
+    string? LastError)
+{
+    public static IsolationOperationSummary FromOperation(IsolationOperation operation) =>
+        new(
+            operation.OperationId,
+            operation.Target,
+            operation.Hostname,
+            operation.ResourceId,
+            operation.Ticket,
+            operation.Status,
+            IsolationOperationStatus.CanCancel(operation.Status),
+            operation.CreatedAt,
+            operation.ExpiresAt,
+            operation.QueuedAt,
+            operation.StartedAt,
+            operation.VerifyingAt,
+            operation.CompletedAt,
+            operation.AttemptCount,
+            operation.Outcome,
+            operation.LastError);
+}
+
 public sealed record IsolateResult(
     string Action,
     string Status,
@@ -92,4 +130,5 @@ public sealed record IsolateResult(
     DateTimeOffset? CompletedAt = null,
     int AttemptCount = 0,
     DateTimeOffset? NextAttemptAt = null,
-    string? LastError = null);
+    string? LastError = null,
+    IsolationOperationSummary[]? Operations = null);

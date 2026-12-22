@@ -197,6 +197,15 @@ it is independent of the inbound agent authentication flow. Use
 `HostingEnvironmentIdentity` for shared server-side Azure access, or `OnBehalfOf` only when
 delegated user tokens and OBO behavior are needed.
 
+The server identifies an isolation caller as `<tenant-id>:<oid>`. For a delegated user token, `oid`
+is the user object ID. For a client-credentials token, `oid` is the service-principal object ID of
+the agent client application. Operations, cancellation, and query results are therefore scoped per
+service principal for application callers. Multiple agents using the same application registration
+and service principal are the same isolation caller; they can see and cancel each other's
+operations. Register separate agent client applications/service principals when those agents need
+separate task boundaries. Client credentials have no end-user identity, so an instance name,
+machine name, IP address, or caller-supplied header cannot securely provide user-level separation.
+
 For Azure China, create or reconcile the server registration idempotently with:
 
 ```powershell

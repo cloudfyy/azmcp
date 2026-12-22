@@ -317,7 +317,7 @@ public sealed class IsolateCommand(
     {
         Name = ToolName,
         Description = """
-            Previews or confirms isolation of an Azure Web App or Function App target.
+            Previews, confirms, queries, or cancels isolation of an Azure Web App or Function App target.
             A preview performs no Azure writes, records an audit preview in PostgreSQL, checks the
             latest complete inventory generation for IP or hostname targets, or verifies a direct
             resource ID against Azure ARM without inventory confirmation. It returns candidates plus
@@ -326,13 +326,17 @@ public sealed class IsolateCommand(
             the confirmation text, the server returns ApprovalRequired for elicitation or explicit
             confirmation fallback. A confirmed operation is queued in PostgreSQL and processed
             asynchronously by the App Service worker. Use action=status with the original operation ID
-            to observe PendingApproval, Queued, Running, Verifying, Isolated, Failed, or ManualRequired.
+            to observe PendingApproval, Queued, Running, Verifying, Cancelled, Isolated, Failed, or
+            ManualRequired. action=cancel rejects operations that have started or completed and
+            atomically cancels only PendingApproval or Queued operations. action=query searches the
+            caller's own operations by IP address, hostname, or exact resource ID and returns a flat
+            operations array suitable for table display.
             The worker rechecks the ARM baseline before setting only properties.publicNetworkAccess
             to Disabled, then verifies it with ARM readback. It never executes rollback.
             """,
         Annotations = new ToolAnnotations
         {
-            Title = "Preview, Queue, or Query Azure Web and Function App Isolation",
+            Title = "Manage Azure Web and Function App Isolation Tasks",
             ReadOnlyHint = false,
             DestructiveHint = true,
             IdempotentHint = true,
@@ -416,6 +420,50 @@ public sealed class IsolateCommand(
                     }
                   },
                   "required": ["action", "operationId"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "action": { "const": "cancel" },
+                    "operationId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "description": "Operation ID returned by preview. Only PendingApproval or Queued operations can be cancelled."
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": "Optional audit reason for cancellation.",
+                      "maxLength": 512
+                    }
+                  },
+                  "required": ["action", "operationId"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "action": { "const": "query" },
+                    "target": {
+                      "type": "string",
+                      "description": "Exact IP address, DNS hostname, or top-level Web App or Function App resource ID to search.",
+                      "minLength": 1,
+                      "maxLength": 2048
+                    },
+                    "operationStatus": {
+                      "type": "string",
+                      "description": "Optional exact operation status filter.",
+                      "enum": ["PendingApproval", "Queued", "Running", "Verifying", "Cancelled", "Isolated", "Failed", "ManualRequired"]
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Maximum matching operations to return, newest first.",
+                      "default": 20,
+                      "minimum": 1,
+                      "maximum": 100
+                    }
+                  },
+                  "required": ["action", "target"],
                   "additionalProperties": false
                 }
               ]

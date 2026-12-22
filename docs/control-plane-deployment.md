@@ -115,7 +115,8 @@ operations. A separate MCP client registration must request/consent to the deleg
 receive assignments for the application roles.
 
 Apply the PostgreSQL migrations in numeric order, including
-[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql). A database
+[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql) and
+[`005-operation-management.sql`](../infra/postgres/005-operation-management.sql). A database
 administrator must then create the App Service managed-identity principal and apply the minimum
 grants. Follow [Configure the App Service PostgreSQL principal](postgres-control-principal.md) for
 the exact principal name, object ID, SQL, and verification commands. Use the generated Web App name

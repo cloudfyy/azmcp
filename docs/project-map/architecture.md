@@ -167,7 +167,7 @@ erDiagram
     ISOLATION_OPERATIONS {
         uuid operation_id PK
         uuid inventory_generation_id FK
-        text actor_id
+        text actor_id "tid:oid; service principal for client credentials"
         text ticket
         text resource_id
         text baseline_hash

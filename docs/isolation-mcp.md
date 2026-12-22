@@ -24,13 +24,15 @@ The output contains resource IDs only and no credentials.
 
 ## Safety model
 
-`isolate` uses three logical phases on one MCP tool:
+`isolate` manages an operation lifecycle on one MCP tool:
 
 1. `preview` resolves an IP or hostname against the latest complete PostgreSQL inventory generation,
    or verifies a direct App Service resource ID with Azure Resource Manager (ARM).
 2. `confirm` validates caller, approval, operation ID, and plan digest, then atomically queues the
    operation without waiting for Azure.
 3. `status` reads the operation result produced by the App Service PostgreSQL Worker.
+4. `cancel` atomically cancels an operation that remains `PendingApproval` or `Queued`.
+5. `query` returns the caller's operations for an exact IP address, hostname, or resource ID.
 
 The server:
 
@@ -45,6 +47,10 @@ The server:
 - binds confirmation to the authenticated caller, operation ID, plan digest, target, ticket, and
   baseline;
 - queues no more than one operation for the same operation ID;
+- prevents cancellation after a worker starts, because `Running` or `Verifying` work may already
+  have reached Azure; terminal operations cannot be cancelled;
+- scopes task queries to the authenticated caller and supports rendering the flat summary rows as
+  a table in the MCP client;
 - changes only `properties.publicNetworkAccess` from `Enabled` to `Disabled` in the worker;
 - re-reads the resource after the write and records `Isolated` only when ARM reports `Disabled`;
 - retries only bounded transient failures and never automatic rollback; unknown outcomes become
@@ -92,15 +98,24 @@ The control application must also be configured with
 `AzureAuth__Strategy=HostingEnvironmentIdentity`. OBO is deliberately rejected for isolation:
 the App Service managed identity, not an end user, owns the scoped Azure write and audit record.
 
+Operation ownership uses the validated token's `tid` and `oid`. A delegated token identifies the
+human user; an application-only client-credentials token identifies the agent service principal.
+All callers behind the same service principal share an operation/query/cancellation namespace.
+Use separate agent application registrations and service principals when logical agents require
+separate ownership.
+
 ## PostgreSQL setup
 
 As the separate database administrator, apply
 [`001-isolation-operations.sql`](../infra/postgres/001-isolation-operations.sql),
-[`002-isolation-worker.sql`](../infra/postgres/002-isolation-worker.sql), and
-[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql), in order.
-Apply [`003-isolation-notifications.sql`](../infra/postgres/003-isolation-notifications.sql)
-when notifications are enabled. Migration 004 is required before deploying direct resource ID
-support, including on existing databases; direct operations store a null inventory generation ID.
+[`002-isolation-worker.sql`](../infra/postgres/002-isolation-worker.sql),
+optional [`003-isolation-notifications.sql`](../infra/postgres/003-isolation-notifications.sql),
+[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql), and
+[`005-operation-management.sql`](../infra/postgres/005-operation-management.sql), in order.
+Apply migration 003 when notifications are enabled. Migration 004 is required before deploying
+direct resource ID support, including on existing databases; direct operations store a null
+inventory generation ID. Migration 005 adds the `Cancelled` terminal status and caller-scoped
+lookup indexes. It must be applied before deploying the cancellation and query actions.
 Then create the control App Service Entra principal as a non-administrator service identity and
 apply the minimum grants shown in the migrations.
 
@@ -251,11 +266,56 @@ The result exposes:
 - `Queued`
 - `Running`
 - `Verifying`
+- `Cancelled`
 - `Isolated`
 - `Failed`
 - `ManualRequired`
 
 Querying status performs no Azure or queue write.
+
+### Cancel
+
+Only `PendingApproval` and `Queued` operations can be cancelled. `Running` and `Verifying` cannot be
+cancelled safely because the worker may already have written to ARM. Terminal operations, including
+`Isolated`, cannot be cancelled.
+
+```json
+{
+  "name": "isolate",
+  "arguments": {
+    "action": "cancel",
+    "operationId": "<operation-id>",
+    "reason": "Duplicate request"
+  }
+}
+```
+
+Cancellation is idempotent and bound to the authenticated caller. A successful request returns
+`Cancelled` and removes the operation from worker selection without deleting its audit record.
+
+### Query
+
+Query by the exact IP address, normalized DNS hostname, or top-level Web App/Function App resource
+ID used for an operation. Results are limited to operations created by the authenticated caller.
+
+```json
+{
+  "name": "isolate",
+  "arguments": {
+    "action": "query",
+    "target": "/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<app>",
+    "operationStatus": "Queued",
+    "limit": 20
+  }
+}
+```
+
+`operationStatus` and `limit` are optional; `limit` defaults to 20 and cannot exceed 100. The
+`operations` array contains flat rows suitable for a client table:
+
+| Operation ID | Target | Resource ID | Ticket | Status | Cancellable | Created | Completed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `<operation-id>` | `<ip-or-hostname-or-resource-id>` | `<site-resource-id>` | `<ticket>` | `<status>` | `true`/`false` | `<timestamp>` | `<timestamp>` |
 
 ## PostgreSQL Worker
 

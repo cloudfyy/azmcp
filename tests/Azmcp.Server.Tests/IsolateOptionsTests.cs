@@ -80,6 +80,45 @@ public sealed class IsolateOptionsTests
         Assert.Equal(operationId, options.OperationId);
     }
 
+    [Fact]
+    public void CancelAcceptsOperationIdAndAuditReason()
+    {
+        var operationId = Guid.NewGuid();
+        var options = Parse($$"""
+            {"action":"cancel","operationId":"{{operationId:D}}","reason":"Duplicate request"}
+            """);
+
+        Assert.Equal("cancel", options.Action);
+        Assert.Equal(operationId, options.OperationId);
+        Assert.Equal("Duplicate request", options.Reason);
+    }
+
+    [Theory]
+    [InlineData("20.10.20.30")]
+    [InlineData("app.example.cn")]
+    public void QueryAcceptsIpOrHostnameTarget(string target)
+    {
+        var options = Parse($$"""
+            {"action":"query","target":"{{target}}","operationStatus":"Queued","limit":25}
+            """);
+
+        Assert.Equal(target, options.Target);
+        Assert.Equal("Queued", options.OperationStatus);
+        Assert.Equal(25, options.Limit);
+    }
+
+    [Fact]
+    public void QueryAcceptsResourceIdWithDefaultLimit()
+    {
+        var options = Parse($$"""
+            {"action":"query","target":"{{ResourceId}}"}
+            """);
+
+        Assert.Equal(ResourceId, options.Target);
+        Assert.Equal(20, options.Limit);
+        Assert.Null(options.OperationStatus);
+    }
+
     [Theory]
     [InlineData("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42","operationId":"x"}""")]
     [InlineData("""{"action":"confirm","operationId":"11111111-1111-1111-1111-111111111111","planDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","confirmation":"APPROVE","target":"20.10.20.30"}""")]
@@ -89,6 +128,11 @@ public sealed class IsolateOptionsTests
     [InlineData("""{"action":"preview","target":"20.10.20.30","path":"admin","ticket":"INC-42"}""")]
     [InlineData("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42","unexpected":true}""")]
     [InlineData("""{"action":"status","operationId":"11111111-1111-1111-1111-111111111111","planDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""")]
+    [InlineData("""{"action":"cancel","operationId":"11111111-1111-1111-1111-111111111111","confirmation":"APPROVE"}""")]
+    [InlineData("""{"action":"cancel","operationId":"11111111-1111-1111-1111-111111111111","reason":" invalid "}""")]
+    [InlineData("""{"action":"query","target":"app.example.cn","operationStatus":"Unknown"}""")]
+    [InlineData("""{"action":"query","target":"app.example.cn","limit":0}""")]
+    [InlineData("""{"action":"query","target":"app.example.cn","limit":101}""")]
     public void InvalidPhaseOrInputIsRejected(string json) =>
         Assert.Throws<ToolInputException>(() => Parse(json));
 

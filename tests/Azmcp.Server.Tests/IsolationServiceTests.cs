@@ -374,6 +374,196 @@ public sealed class IsolationServiceTests
             .QueueAsync(Guid.Empty, TestContext.Current.CancellationToken);
     }
 
+    [Theory]
+    [InlineData(IsolationOperationStatus.PendingApproval)]
+    [InlineData(IsolationOperationStatus.Queued)]
+    public async Task UnstartedOperationCanBeCancelledWithAuditReason(string status)
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            Status = status,
+            QueuedAt = status == IsolationOperationStatus.Queued ? DateTimeOffset.UtcNow : null
+        };
+        var cancelled = operation with
+        {
+            Status = IsolationOperationStatus.Cancelled,
+            CompletedAt = DateTimeOffset.UtcNow,
+            Outcome = "Cancelled by the operation owner before execution: Duplicate request."
+        };
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation, cancelled);
+        repository.CancelAsync(
+                operation.OperationId,
+                Actor,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(true);
+
+        var result = await service.ExecuteAsync(
+            Cancel(operation, "Duplicate request"),
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(IsolationOperationStatus.Cancelled, result.Status);
+        Assert.Empty(result.ManualRollbackSteps);
+        await repository.Received(1).CancelAsync(
+            operation.OperationId,
+            Actor,
+            Arg.Is<string>(reason => reason.Contains("Duplicate request", StringComparison.Ordinal)),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RepeatedCancellationIsIdempotent()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            Status = IsolationOperationStatus.Cancelled,
+            CompletedAt = DateTimeOffset.UtcNow
+        };
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var result = await service.ExecuteAsync(
+            Cancel(operation),
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(IsolationOperationStatus.Cancelled, result.Status);
+        await repository.DidNotReceiveWithAnyArgs()
+            .CancelAsync(Guid.Empty, null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task DifferentCallerCannotCancelOperation()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation();
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Cancel(operation),
+                "tenant:other",
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(403, error.Status);
+        await repository.DidNotReceiveWithAnyArgs()
+            .CancelAsync(Guid.Empty, null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(IsolationOperationStatus.Isolated)]
+    [InlineData(IsolationOperationStatus.Failed)]
+    [InlineData(IsolationOperationStatus.ManualRequired)]
+    public async Task CompletedOperationCannotBeCancelled(string status)
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            Status = status,
+            CompletedAt = DateTimeOffset.UtcNow
+        };
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Cancel(operation),
+                Actor,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(409, error.Status);
+        Assert.Contains("cannot be cancelled", error.Message, StringComparison.Ordinal);
+        await repository.DidNotReceiveWithAnyArgs()
+            .CancelAsync(Guid.Empty, null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task RunningOperationCannotBeCancelled()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            Status = IsolationOperationStatus.Running,
+            StartedAt = DateTimeOffset.UtcNow
+        };
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Cancel(operation),
+                Actor,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(409, error.Status);
+        Assert.Contains("already in progress", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task QueryReturnsCallerScopedOperationsWithTableFriendlySummary()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            Status = IsolationOperationStatus.Queued,
+            QueuedAt = DateTimeOffset.UtcNow,
+            NextAttemptAt = DateTimeOffset.UtcNow
+        };
+        repository.QueryOperationsAsync(
+                Actor,
+                FirstResourceId,
+                IsolationOperationStatus.Queued,
+                10,
+                Arg.Any<CancellationToken>())
+            .Returns([operation]);
+
+        var result = await service.ExecuteAsync(
+            Query(FirstResourceId, IsolationOperationStatus.Queued, 10),
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        var summary = Assert.Single(result.Operations!);
+        Assert.Equal("query-results", result.Status);
+        Assert.Equal(operation.OperationId, summary.OperationId);
+        Assert.Equal(FirstResourceId, summary.ResourceId);
+        Assert.Equal(operation.Ticket, summary.Ticket);
+        Assert.Equal(IsolationOperationStatus.Queued, summary.Status);
+        Assert.True(summary.Cancellable);
+        await repository.Received(1).QueryOperationsAsync(
+            Actor,
+            FirstResourceId,
+            IsolationOperationStatus.Queued,
+            10,
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task QueryRejectsRowsOwnedByAnotherCaller()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with { ActorId = "tenant:other" };
+        repository.QueryOperationsAsync(
+                Actor,
+                FirstResourceId,
+                null,
+                20,
+                Arg.Any<CancellationToken>())
+            .Returns([operation]);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Query(FirstResourceId),
+                Actor,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(403, error.Status);
+    }
+
     [Fact]
     public async Task ConcurrentConfirmReturnsWinnerQueuedOperation()
     {
@@ -513,6 +703,21 @@ public sealed class IsolationServiceTests
 
     private static IsolateOptions Status(IsolationOperation operation) => new(
         "status", null, null, null, null, null, null, operation.OperationId, null, null);
+
+    private static IsolateOptions Cancel(
+        IsolationOperation operation,
+        string? reason = null) =>
+        new(
+            "cancel", null, null, null, null, null, null, operation.OperationId,
+            null, null, reason);
+
+    private static IsolateOptions Query(
+        string target,
+        string? operationStatus = null,
+        int limit = 20) =>
+        new(
+            "query", target, null, null, null, null, null, null,
+            null, null, null, operationStatus, limit);
 
     private static InventoryLookup Lookup(params string[] resourceIds) =>
         LookupAt(DateTimeOffset.UtcNow.AddMinutes(-1), resourceIds);

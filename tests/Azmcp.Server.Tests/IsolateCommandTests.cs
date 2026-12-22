@@ -102,20 +102,22 @@ public sealed class IsolateCommandTests
     }
 
     [Fact]
-    public void ToolDefinitionDocumentsTwoPhaseConfirmation()
+    public void ToolDefinitionDocumentsTaskManagementActions()
     {
         var tool = IsolateCommand.CreateToolDefinition();
 
         Assert.Equal(IsolateCommand.ToolName, tool.Name);
         Assert.True(tool.Annotations?.DestructiveHint);
         var actions = tool.InputSchema.GetProperty("oneOf").EnumerateArray().ToArray();
-        Assert.Equal(3, actions.Length);
+        Assert.Equal(5, actions.Length);
         var confirm = actions[1];
         Assert.DoesNotContain(
             confirm.GetProperty("required").EnumerateArray().Select(element => element.GetString()),
             required => required == "confirmation");
         Assert.True(tool.OutputSchema?.GetProperty("properties")
             .TryGetProperty("manualRollbackSteps", out _));
+        Assert.True(tool.OutputSchema?.GetProperty("properties")
+            .TryGetProperty("operations", out _));
     }
 
     private static IsolateCommand CreateCommand(

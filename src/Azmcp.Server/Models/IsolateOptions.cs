@@ -12,7 +12,10 @@ public sealed record IsolateOptions(
     string? SelectedResourceId,
     Guid? OperationId,
     string? PlanDigest,
-    string? Confirmation)
+    string? Confirmation,
+    string? Reason = null,
+    string? OperationStatus = null,
+    int? Limit = null)
 {
     public static IsolateOptions Parse(IDictionary<string, JsonElement>? arguments)
     {
@@ -21,33 +24,36 @@ public sealed record IsolateOptions(
             throw new ToolInputException("The isolate arguments are required.");
         }
 
-        string[] allowed =
-        [
-            "action", "target", "hostname", "port", "path", "ticket",
-            "selectedResourceId", "operationId", "planDigest", "confirmation"
-        ];
+        var action = ReadRequiredString(arguments, "action");
+        string[] allowed = action switch
+        {
+            "preview" =>
+            [
+                "action", "target", "hostname", "port", "path", "ticket", "selectedResourceId"
+            ],
+            "confirm" =>
+            [
+                "action", "operationId", "planDigest", "confirmation"
+            ],
+            "status" =>
+            [
+                "action", "operationId"
+            ],
+            "cancel" =>
+            [
+                "action", "operationId", "reason"
+            ],
+            "query" =>
+            [
+                "action", "target", "operationStatus", "limit"
+            ],
+            _ => throw new ToolInputException(
+                "action must be preview, confirm, status, cancel, or query.")
+        };
         if (arguments.Keys.Any(key => !allowed.Contains(key, StringComparer.Ordinal)))
         {
-            throw new ToolInputException("The isolate request contains an unknown property.");
-        }
-
-        var action = ReadRequiredString(arguments, "action");
-        var confirmOnly = new[] { "operationId", "planDigest", "confirmation" };
-        var previewOnly = new[] { "target", "hostname", "port", "path", "ticket", "selectedResourceId" };
-        if (action == "preview" && arguments.Keys.Any(confirmOnly.Contains))
-        {
-            throw new ToolInputException("A preview request cannot contain confirmation properties.");
-        }
-
-        if (action == "confirm" && arguments.Keys.Any(previewOnly.Contains))
-        {
-            throw new ToolInputException("A confirm request cannot contain preview properties.");
-        }
-
-        if (action == "status"
-            && arguments.Keys.Any(key => key is not ("action" or "operationId")))
-        {
-            throw new ToolInputException("A status request accepts only action and operationId.");
+            throw new ToolInputException(
+                $"The {action} request contains a property that is not valid for that action.");
         }
 
         var options = action switch
@@ -85,7 +91,33 @@ public sealed record IsolateOptions(
                 ReadRequiredGuid(arguments, "operationId"),
                 null,
                 null),
-            _ => throw new ToolInputException("action must be preview, confirm, or status.")
+            "cancel" => new IsolateOptions(
+                Action: action,
+                Target: null,
+                Hostname: null,
+                Port: null,
+                Path: null,
+                Ticket: null,
+                SelectedResourceId: null,
+                OperationId: ReadRequiredGuid(arguments, "operationId"),
+                PlanDigest: null,
+                Confirmation: null,
+                Reason: ReadOptionalString(arguments, "reason")),
+            "query" => new IsolateOptions(
+                Action: action,
+                Target: ReadRequiredString(arguments, "target"),
+                Hostname: null,
+                Port: null,
+                Path: null,
+                Ticket: null,
+                SelectedResourceId: null,
+                OperationId: null,
+                PlanDigest: null,
+                Confirmation: null,
+                OperationStatus: ReadOptionalString(arguments, "operationStatus"),
+                Limit: ReadOptionalInt(arguments, "limit") ?? 20),
+            _ => throw new ToolInputException(
+                "action must be preview, confirm, status, cancel, or query.")
         };
         options.Validate();
         return options;
@@ -123,9 +155,37 @@ public sealed record IsolateOptions(
 
         if (Action == "status")
         {
-            if (OperationId is null || OperationId == Guid.Empty)
+            ValidateOperationId("status");
+            return;
+        }
+
+        if (Action == "cancel")
+        {
+            ValidateOperationId("cancellation");
+            if (Reason is not null
+                && (string.IsNullOrWhiteSpace(Reason)
+                    || Reason.Length > 512
+                    || Reason != Reason.Trim()
+                    || Reason.Any(char.IsControl)))
             {
-                throw new ToolInputException("operationId is required for status.");
+                throw new ToolInputException(
+                    "reason must be a trimmed, nonempty string of at most 512 non-control characters.");
+            }
+
+            return;
+        }
+
+        if (Action == "query")
+        {
+            ValidateTarget(Target);
+            if (OperationStatus is not null && !IsolationOperationStatus.IsKnown(OperationStatus))
+            {
+                throw new ToolInputException("operationStatus is not a recognized isolation status.");
+            }
+
+            if (Limit is < 1 or > 100)
+            {
+                throw new ToolInputException("limit must be between 1 and 100.");
             }
 
             return;
@@ -133,13 +193,11 @@ public sealed record IsolateOptions(
 
         if (Action != "confirm")
         {
-            throw new ToolInputException("action must be preview, confirm, or status.");
+            throw new ToolInputException(
+                "action must be preview, confirm, status, cancel, or query.");
         }
 
-        if (OperationId is null || OperationId == Guid.Empty)
-        {
-            throw new ToolInputException("operationId is required for confirmation.");
-        }
+        ValidateOperationId("confirmation");
 
         if (string.IsNullOrWhiteSpace(PlanDigest) || PlanDigest.Length != 64
             || !PlanDigest.All(char.IsAsciiHexDigit))
@@ -152,6 +210,14 @@ public sealed record IsolateOptions(
                 || Confirmation.Length > 512))
         {
             throw new ToolInputException("confirmation must be a nonempty string of at most 512 characters.");
+        }
+    }
+
+    private void ValidateOperationId(string operation)
+    {
+        if (OperationId is null || OperationId == Guid.Empty)
+        {
+            throw new ToolInputException($"operationId is required for {operation}.");
         }
     }
 

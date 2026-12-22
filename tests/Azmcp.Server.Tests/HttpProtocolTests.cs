@@ -205,9 +205,11 @@ public sealed class HttpProtocolTests()
         var tool = Assert.Single(await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.Equal(IsolateCommand.ToolName, tool.Name);
-        Assert.Equal(3, tool.ProtocolTool.InputSchema.GetProperty("oneOf").GetArrayLength());
+        Assert.Equal(5, tool.ProtocolTool.InputSchema.GetProperty("oneOf").GetArrayLength());
         Assert.True(tool.ProtocolTool.OutputSchema?.GetProperty("properties")
             .TryGetProperty("manualRollbackSteps", out _));
+        Assert.True(tool.ProtocolTool.OutputSchema?.GetProperty("properties")
+            .TryGetProperty("operations", out _));
     }
 
     [Fact]
@@ -261,6 +263,72 @@ public sealed class HttpProtocolTests()
         Assert.False(result.IsError);
         await service.Received(1).ExecuteAsync(
             Arg.Is<IsolateOptions>(options => options.Target == resourceId),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task QueryReturnsSerializableOperationRows()
+    {
+        const string resourceId =
+            "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.Web/sites/app-test";
+        var operationId = Guid.NewGuid();
+        var service = Substitute.For<IIsolationService>();
+        service.ExecuteAsync(Arg.Any<IsolateOptions>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new IsolateResult(
+                "query",
+                "query-results",
+                null,
+                resourceId,
+                [],
+                [],
+                null,
+                "Found 1 isolation operation(s).",
+                [],
+                Operations:
+                [
+                    new IsolationOperationSummary(
+                        operationId,
+                        resourceId,
+                        null,
+                        resourceId,
+                        "INC-42",
+                        IsolationOperationStatus.Queued,
+                        true,
+                        DateTimeOffset.UtcNow,
+                        DateTimeOffset.UtcNow.AddMinutes(10),
+                        DateTimeOffset.UtcNow,
+                        null,
+                        null,
+                        null,
+                        0,
+                        null,
+                        null)
+                ]));
+        await using var app = await StartAsync(isolationEnabled: true, isolationService: service);
+        using var client = app.GetTestClient();
+        await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
+
+        var result = await mcp.CallToolAsync(
+            IsolateCommand.ToolName,
+            new Dictionary<string, object?>
+            {
+                ["action"] = "query",
+                ["target"] = resourceId,
+                ["limit"] = 10
+            },
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsError);
+        var row = Assert.Single(
+            result.StructuredContent?.GetProperty("operations").EnumerateArray().ToArray()!);
+        Assert.Equal(operationId, row.GetProperty("operationId").GetGuid());
+        Assert.True(row.GetProperty("cancellable").GetBoolean());
+        await service.Received(1).ExecuteAsync(
+            Arg.Is<IsolateOptions>(options =>
+                options.Action == "query"
+                && options.Target == resourceId
+                && options.Limit == 10),
             Arg.Any<string>(),
             Arg.Any<CancellationToken>());
     }

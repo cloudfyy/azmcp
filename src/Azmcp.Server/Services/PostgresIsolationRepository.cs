@@ -10,6 +10,15 @@ public sealed class PostgresIsolationRepository(
     PostgresConnectionFactory connectionFactory,
     IsolationNotificationFactory notificationFactory) : IIsolationRepository
 {
+    private const string OperationColumns = """
+        operation_id, inventory_generation_id, actor_id, target, hostname, port,
+        request_path, ticket, resource_id, public_network_access_before, site_state_before,
+        baseline_etag, baseline_hash, plan_digest, status, created_at,
+        expires_at, completed_at, outcome, manual_rollback_steps::text,
+        queued_at, started_at, verifying_at, attempt_count, next_attempt_at,
+        last_error, lease_owner, lease_expires_at
+        """;
+
     public async Task<InventoryLookup> GetLatestLookupAsync(
         string target,
         CancellationToken cancellationToken)
@@ -126,13 +135,8 @@ public sealed class PostgresIsolationRepository(
     {
         await using var connection = await connectionFactory.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT operation_id, inventory_generation_id, actor_id, target, hostname, port,
-                   request_path, ticket, resource_id, public_network_access_before, site_state_before,
-                   baseline_etag, baseline_hash, plan_digest, status, created_at,
-                   expires_at, completed_at, outcome, manual_rollback_steps::text,
-                   queued_at, started_at, verifying_at, attempt_count, next_attempt_at,
-                   last_error, lease_owner, lease_expires_at
+        command.CommandText = $"""
+            SELECT {OperationColumns}
             FROM isolation.operations
             WHERE operation_id = @operationId
             """;
@@ -144,6 +148,70 @@ public sealed class PostgresIsolationRepository(
         }
 
         return ReadOperation(reader);
+    }
+
+    public async Task<IReadOnlyList<IsolationOperation>> QueryOperationsAsync(
+        string actorId,
+        string target,
+        string? operationStatus,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT {OperationColumns}
+            FROM isolation.operations
+            WHERE actor_id = @actorId
+              AND (
+                    lower(resource_id) = @target
+                    OR lower(target) = @target
+                    OR lower(hostname) = @target
+                  )
+              AND (@operationStatus IS NULL OR status = @operationStatus)
+            ORDER BY created_at DESC, operation_id DESC
+            LIMIT @limit
+            """;
+        command.Parameters.AddWithValue("actorId", actorId);
+        command.Parameters.AddWithValue("target", target.TrimEnd('/').ToLowerInvariant());
+        command.Parameters.AddWithValue(
+            "operationStatus",
+            NpgsqlDbType.Text,
+            (object?)operationStatus ?? DBNull.Value);
+        command.Parameters.AddWithValue("limit", limit);
+        var operations = new List<IsolationOperation>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            operations.Add(ReadOperation(reader));
+        }
+
+        return operations;
+    }
+
+    public async Task<bool> CancelAsync(
+        Guid operationId,
+        string actorId,
+        string outcome,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE isolation.operations
+            SET status = 'Cancelled',
+                outcome = @outcome,
+                completed_at = now(),
+                last_error = NULL,
+                next_attempt_at = NULL
+            WHERE operation_id = @operationId
+              AND actor_id = @actorId
+              AND status IN ('PendingApproval', 'Queued')
+            """;
+        command.Parameters.AddWithValue("operationId", operationId);
+        command.Parameters.AddWithValue("actorId", actorId);
+        command.Parameters.AddWithValue("outcome", outcome);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
     public async Task<bool> QueueAsync(Guid operationId, CancellationToken cancellationToken)
@@ -223,13 +291,8 @@ public sealed class PostgresIsolationRepository(
             await using (select)
             {
                 select.Transaction = transaction;
-                select.CommandText = """
-                    SELECT operation_id, inventory_generation_id, actor_id, target, hostname, port,
-                           request_path, ticket, resource_id, public_network_access_before, site_state_before,
-                           baseline_etag, baseline_hash, plan_digest, status, created_at,
-                           expires_at, completed_at, outcome, manual_rollback_steps::text,
-                           queued_at, started_at, verifying_at, attempt_count, next_attempt_at,
-                           last_error, lease_owner, lease_expires_at
+                select.CommandText = $"""
+                    SELECT {OperationColumns}
                     FROM isolation.operations operation
                     WHERE (
                             (operation.status = 'Queued'

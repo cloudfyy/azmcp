@@ -155,6 +155,37 @@ public sealed class AuthenticationTests()
     }
 
     [Fact]
+    public void ApplicationCallerIdentityUsesTenantAndServicePrincipalObjectId()
+    {
+        const string servicePrincipalObjectId = "55555555-5555-5555-5555-555555555555";
+        var caller = CreateApplicationCaller(servicePrincipalObjectId);
+
+        Assert.Equal($"{Tenant}:{servicePrincipalObjectId}", caller.GetRequiredCallerId());
+    }
+
+    [Fact]
+    public void DifferentAgentServicePrincipalsHaveDifferentCallerIdentities()
+    {
+        var first = CreateApplicationCaller("55555555-5555-5555-5555-555555555555")
+            .GetRequiredCallerId();
+        var second = CreateApplicationCaller("66666666-6666-6666-6666-666666666666")
+            .GetRequiredCallerId();
+
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public void AgentInstancesUsingSameServicePrincipalShareCallerIdentity()
+    {
+        const string servicePrincipalObjectId = "55555555-5555-5555-5555-555555555555";
+
+        var first = CreateApplicationCaller(servicePrincipalObjectId).GetRequiredCallerId();
+        var second = CreateApplicationCaller(servicePrincipalObjectId).GetRequiredCallerId();
+
+        Assert.Equal(first, second);
+    }
+
+    [Fact]
     public async Task OboReadsTheAuthenticatedTokenForEachInvocation()
     {
         var principal = Principal(new("tid", Tenant), new("scp", EntraSettings.RequiredScope));
@@ -199,6 +230,20 @@ public sealed class AuthenticationTests()
 
     private static ClaimsPrincipal Principal(params Claim[] claims) =>
         new(new ClaimsIdentity(claims, "test"));
+
+    private static HttpIsolationCallerContext CreateApplicationCaller(string objectId)
+    {
+        var principal = Principal(
+            new Claim("tid", Tenant),
+            new Claim("oid", objectId),
+            new Claim("idtyp", "app"),
+            new Claim("roles", EntraSettings.RequiredIsolationRole));
+        return new HttpIsolationCallerContext(
+            new HttpContextAccessor
+            {
+                HttpContext = new DefaultHttpContext { User = principal }
+            });
+    }
 
     private static IConfiguration Configuration(Dictionary<string, string?>? values = null) =>
         new ConfigurationBuilder().AddInMemoryCollection(values ?? []).Build();

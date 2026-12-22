@@ -92,8 +92,10 @@ flowchart TB
    PATCH。
 7. **核验结果**：只有回读确认 `Disabled` 才进入 `Isolated`；漂移、并发冲突或未知写
    结果进入 `ManualRequired`。
-8. **查询与通知**：原调用者通过 `status` 查询；可选通知 Worker 将终态发送给配置的
-   邮箱或邮件组。
+8. **查询与通知**：原调用者可通过 `status` 单任务查询，或按 IP、域名、资源 ID 使用
+   `query` 查询并表格展示；可选通知 Worker 将终态发送给配置的邮箱或邮件组。
+9. **取消未开始任务**：原调用者可取消 `PendingApproval` 或 `Queued` 操作；`Running`、
+   `Verifying` 和所有终态不能安全取消。
 
 ## 状态的业务含义
 
@@ -103,6 +105,7 @@ flowchart TB
 | `Queued` | 已批准，等待 Worker | 使用原操作 ID 查询，不重复创建计划 |
 | `Running` | Worker 已取得租约并核对变更前状态 | 等待执行结果 |
 | `Verifying` | 已进入写入/回读阶段 | 不进行并发人工写入 |
+| `Cancelled` | 原调用者在执行前取消 | 保留审计记录，不进入 Worker |
 | `Isolated` | ARM 回读确认公网访问已禁用 | 验证保留访问路径，继续事件处理 |
 | `Failed` | 未完成隔离且结果可判定为失败 | 修复权限、依赖或输入后创建新计划 |
 | `ManualRequired` | 存在漂移、并发冲突或写结果未知 | 人工读取 Azure 实际状态并对账 |
