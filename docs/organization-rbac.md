@@ -48,14 +48,14 @@ Review and deploy the definition:
 az deployment mg what-if `
   --management-group-id $ManagementGroupId --location $DeploymentLocation `
   --name $DefinitionName `
-  --template-file .\infra\authorization\role-definition\main.bicep `
-  --parameters .\infra\authorization\role-definition\main.bicepparam
+  --template-file .\infra\authorization\roles\mg.bicep `
+  --parameters .\infra\authorization\roles\mg.bicepparam
 
 az deployment mg create `
   --management-group-id $ManagementGroupId --location $DeploymentLocation `
   --name $DefinitionName `
-  --template-file .\infra\authorization\role-definition\main.bicep `
-  --parameters .\infra\authorization\role-definition\main.bicepparam
+  --template-file .\infra\authorization\roles\mg.bicep `
+  --parameters .\infra\authorization\roles\mg.bicepparam
 
 $RoleDefinitionId = az deployment mg show `
   --management-group-id $ManagementGroupId --name $DefinitionName `
@@ -78,14 +78,14 @@ $env:AZMCP_ISOLATION_PRINCIPAL_ID = $IsolationWorkerPrincipalId
 az deployment mg what-if `
   --management-group-id $ManagementGroupId --location $DeploymentLocation `
   --name $AssignmentName `
-  --template-file .\infra\authorization\role-assignment\main.bicep `
-  --parameters .\infra\authorization\role-assignment\main.bicepparam
+  --template-file .\infra\authorization\assignments\mg.bicep `
+  --parameters .\infra\authorization\assignments\mg.bicepparam
 
 az deployment mg create `
   --management-group-id $ManagementGroupId --location $DeploymentLocation `
   --name $AssignmentName `
-  --template-file .\infra\authorization\role-assignment\main.bicep `
-  --parameters .\infra\authorization\role-assignment\main.bicepparam
+  --template-file .\infra\authorization\assignments\mg.bicep `
+  --parameters .\infra\authorization\assignments\mg.bicepparam
 ```
 
 The assignment template rejects a management-group mismatch and Tenant Root. Before creation,
@@ -112,12 +112,14 @@ Review and deploy the subscription-scoped definition:
 az deployment sub what-if `
   --subscription $TestSubscriptionId --location $DeploymentLocation `
   --name $DefinitionName `
-  --template-file .\infra\authorization\role-definition\subscription.bicep
+  --template-file .\infra\authorization\roles\subscription.bicep `
+  --parameters .\infra\authorization\roles\subscription.bicepparam
 
 az deployment sub create `
   --subscription $TestSubscriptionId --location $DeploymentLocation `
   --name $DefinitionName `
-  --template-file .\infra\authorization\role-definition\subscription.bicep
+  --template-file .\infra\authorization\roles\subscription.bicep `
+  --parameters .\infra\authorization\roles\subscription.bicepparam
 
 $RoleDefinitionId = az deployment sub show `
   --subscription $TestSubscriptionId --name $DefinitionName `
@@ -134,14 +136,14 @@ $env:AZMCP_ISOLATION_PRINCIPAL_ID = $IsolationWorkerPrincipalId
 az deployment sub what-if `
   --subscription $TestSubscriptionId --location $DeploymentLocation `
   --name $AssignmentName `
-  --template-file .\infra\authorization\role-assignment\subscription.bicep `
-  --parameters .\infra\authorization\role-assignment\subscription.bicepparam
+  --template-file .\infra\authorization\assignments\subscription.bicep `
+  --parameters .\infra\authorization\assignments\subscription.bicepparam
 
 az deployment sub create `
   --subscription $TestSubscriptionId --location $DeploymentLocation `
   --name $AssignmentName `
-  --template-file .\infra\authorization\role-assignment\subscription.bicep `
-  --parameters .\infra\authorization\role-assignment\subscription.bicepparam
+  --template-file .\infra\authorization\assignments\subscription.bicep `
+  --parameters .\infra\authorization\assignments\subscription.bicepparam
 ```
 
 The assignment template rejects a subscription mismatch. Before creation, verify the what-if shows

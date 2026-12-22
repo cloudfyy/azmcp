@@ -1,4 +1,4 @@
-using './main.bicep'
+using './mg.bicep'
 
 param managementGroupId = readEnvironmentVariable('AZMCP_WORKLOADS_MANAGEMENT_GROUP_ID')
 param roleDefinitionId = readEnvironmentVariable('AZMCP_ISOLATION_ROLE_DEFINITION_ID')
