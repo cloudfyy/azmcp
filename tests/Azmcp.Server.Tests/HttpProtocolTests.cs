@@ -179,6 +179,22 @@ public sealed class HttpProtocolTests()
         Assert.Equal(wrongAudience ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData(EntraSettings.RequiredRole, HttpStatusCode.OK)]
+    [InlineData("unrelated", HttpStatusCode.Forbidden)]
+    public async Task ServicePrincipalRequiresAssignedApplicationRole(
+        string role,
+        HttpStatusCode expectedStatus)
+    {
+        await using var app = await StartAsync();
+        using var client = app.GetTestClient();
+        using var response = await client.SendAsync(
+            Request(ApplicationToken(role)),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(expectedStatus, response.StatusCode);
+    }
+
     [Fact]
     public async Task AuthorizedClientCanDiscoverToolAndSchema()
     {
@@ -626,6 +642,23 @@ public sealed class HttpProtocolTests()
                             ? $"{EntraSettings.RequiredScope} {EntraSettings.RequiredIsolationScope}"
                             : EntraSettings.RequiredScope
                         : "unrelated")
+            ],
+            DateTime.UtcNow.AddMinutes(-1),
+            DateTime.UtcNow.AddMinutes(5),
+            new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256));
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    private static string ApplicationToken(string role)
+    {
+        var token = new JwtSecurityToken(
+            Issuer,
+            AuthenticationTests.Client,
+            [
+                new Claim("tid", AuthenticationTests.Tenant),
+                new Claim("oid", "44444444-4444-4444-4444-444444444444"),
+                new Claim("idtyp", "app"),
+                new Claim("roles", role)
             ],
             DateTime.UtcNow.AddMinutes(-1),
             DateTime.UtcNow.AddMinutes(5),

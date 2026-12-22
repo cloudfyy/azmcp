@@ -160,6 +160,43 @@ HTTP requires a valid Microsoft Entra access token; MCP access cannot be anonymo
    identity PostgreSQL access. The calling user is authorized by the MCP scopes/roles and incident
    process, not by direct Azure RBAC for `isolate`.
 
+### Custom agents using client credentials
+
+A custom agent that runs without a signed-in user can call the MCP server as an Entra service
+principal using the OAuth 2.0 client-credentials flow. The agent authenticates to Entra with its
+own confidential-client credential; it does not send that credential to the MCP server. The
+server validates the resulting bearer access token and authorizes the caller from its application
+roles.
+
+1. Register a separate single-tenant **agent client application**. Create a certificate or client
+   secret for the agent and store it in the agent's secret store.
+2. In the agent application's **API permissions**, add the server application's **Application
+   permissions** `Mcp.Tools.ReadWrite.All`, then grant tenant admin consent. Grant
+   `Mcp.Tools.Isolate.All` in addition to `Mcp.Tools.ReadWrite.All` only if this agent is
+   specifically approved to use `isolate`.
+3. Configure the agent to request a token for
+   `api://<server-app-client-id>/.default` with its tenant, client ID, and client credential.
+   Attach the access token as `Authorization: Bearer <access-token>` on requests to
+   `Mcp__Resource`.
+4. Verify the token has the server app as its audience, the configured tenant as `tid`, and the
+   assigned permission in `roles`. Client-credentials tokens use `roles`, not delegated `scp`.
+
+For example, the token endpoint is
+`https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` in Azure Public and
+`https://login.chinacloudapi.cn/<tenant-id>/oauth2/v2.0/token` in Azure China. The request uses
+`grant_type=client_credentials`, `client_id=<agent-client-id>`,
+`client_secret=<agent-client-secret>`, and
+`scope=api://<server-app-client-id>/.default`. Prefer a certificate over a long-lived secret
+where supported. Never put the client credential in the MCP server configuration, agent prompt,
+or source control.
+
+The agent application must be distinct from the server application. Application-role assignment
+is the authorization boundary: possession of an agent credential alone does not grant MCP access.
+`AzureAuth__Strategy` continues to select the server's identity for downstream Azure operations;
+it is independent of the inbound agent authentication flow. Use
+`HostingEnvironmentIdentity` for shared server-side Azure access, or `OnBehalfOf` only when
+delegated user tokens and OBO behavior are needed.
+
 For Azure China, create or reconcile the server registration idempotently with:
 
 ```powershell
