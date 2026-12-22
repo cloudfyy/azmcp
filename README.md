@@ -68,6 +68,8 @@ Reader assignments, optional schedule, and the existing PostgreSQL Flexible Serv
 Before deploying, create or reconcile the MCP server Entra registration with
 [`Configure-McpEntraServerApp.ps1`](scripts/Configure-McpEntraServerApp.ps1); it outputs the Client
 ID required by the Bicep parameter file.
+After deploying the control App Service, configure its managed-identity database role and grants
+using the [PostgreSQL control principal guide](docs/postgres-control-principal.md).
 
 An MCP HTTP client connects to:
 

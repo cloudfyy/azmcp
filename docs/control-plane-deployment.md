@@ -93,9 +93,10 @@ receive assignments for the application roles.
 
 Apply the PostgreSQL migrations in numeric order, including
 [`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql). A database
-administrator must then create the Entra PostgreSQL principal and apply the minimum grants listed
-in the migrations. Use the generated Web App name as the principal name unless
-`postgresPrincipalName` is overridden.
+administrator must then create the App Service managed-identity principal and apply the minimum
+grants. Follow [Configure the App Service PostgreSQL principal](postgres-control-principal.md) for
+the exact principal name, object ID, SQL, and verification commands. Use the generated Web App name
+as the principal name unless `postgresPrincipalName` is overridden.
 
 ## Preview and deploy
 
