@@ -265,10 +265,19 @@ public sealed class IsolateCommand(
         return new ElicitRequestParams
         {
             Mode = "form",
-            Message =
-                $"Approve isolation for operation {plan.OperationId:D}? " +
-                $"Target: {plan.ResourceId}. Change: {plan.Field} {plan.CurrentValue} -> {plan.ProposedValue}. " +
-                $"Plan digest: {plan.PlanDigest}. No rollback will be executed automatically.",
+            Message = string.Join(
+                "\n",
+                "Review the isolation change before approving.",
+                "",
+                $"Operation: {plan.OperationId:D}",
+                $"Target: {plan.ResourceId}",
+                "",
+                $"Change: {plan.Field}",
+                $"  {plan.CurrentValue} -> {plan.ProposedValue}",
+                $"Plan digest: {plan.PlanDigest}",
+                "",
+                "Approving queues this operation for asynchronous execution.",
+                "No automatic rollback will be performed."),
             RequestedSchema = new ElicitRequestParams.RequestSchema
             {
                 Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>

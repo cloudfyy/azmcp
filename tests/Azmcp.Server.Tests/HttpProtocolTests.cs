@@ -313,6 +313,7 @@ public sealed class HttpProtocolTests()
         var operationId = Guid.NewGuid();
         var digest = new string('a', 64);
         var elicitationCalled = false;
+        string? elicitationMessage = null;
         var isolation = Substitute.For<IIsolationService>();
         isolation.ExecuteAsync(
                 Arg.Any<IsolateOptions>(),
@@ -329,9 +330,10 @@ public sealed class HttpProtocolTests()
         await using var mcp = await ConnectAsync(
             client,
             includeIsolationPermission: true,
-            elicitationHandler: (_, _) =>
+            elicitationHandler: (request, _) =>
             {
                 elicitationCalled = true;
+                elicitationMessage = request?.Message;
                 return new ValueTask<ElicitResult>(
                     new ElicitResult
                     {
@@ -349,6 +351,21 @@ public sealed class HttpProtocolTests()
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(elicitationCalled);
+        Assert.Equal(
+            string.Join(
+                "\n",
+                "Review the isolation change before approving.",
+                "",
+                $"Operation: {operationId:D}",
+                "Target: /subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test",
+                "",
+                "Change: properties.publicNetworkAccess",
+                "  Enabled -> Disabled",
+                $"Plan digest: {digest}",
+                "",
+                "Approving queues this operation for asynchronous execution.",
+                "No automatic rollback will be performed."),
+            elicitationMessage);
         Assert.Equal(IsolationOperationStatus.Queued, result.StructuredContent?.GetProperty("status").GetString());
         await isolation.Received(2).ExecuteAsync(
             Arg.Any<IsolateOptions>(),
