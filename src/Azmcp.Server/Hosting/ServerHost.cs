@@ -1,5 +1,6 @@
 using Azmcp.Server.Authentication;
 using Azmcp.Server.Commands;
+using Azmcp.Server.Models;
 using Azmcp.Server.Services;
 using Azmcp.Server.Services.Logging;
 using Azmcp.Server.Services.Notifications;
@@ -23,11 +24,42 @@ public static class ServerHost
             ContentRootPath = AppContext.BaseDirectory,
             Args = []
         });
-        builder.WebHost.UseUrls(options.Urls ?? "http://localhost:5000");
+        ConfigureHttpUrls(builder, options);
         AddHttpServices(builder, options);
         var app = builder.Build();
         MapHttpEndpoints(app);
         return app;
+    }
+
+    internal static void ConfigureHttpUrls(
+        WebApplicationBuilder builder,
+        ServerOptions options,
+        string? aspNetCorePort = null)
+    {
+        if (options.Urls is not null)
+        {
+            builder.WebHost.UseUrls(options.Urls);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
+        {
+            return;
+        }
+
+        aspNetCorePort ??= Environment.GetEnvironmentVariable("ASPNETCORE_PORT");
+        if (string.IsNullOrWhiteSpace(aspNetCorePort))
+        {
+            return;
+        }
+
+        if (!int.TryParse(aspNetCorePort, System.Globalization.CultureInfo.InvariantCulture, out var port)
+            || port is < 1 or > 65535)
+        {
+            throw new ToolInputException("ASPNETCORE_PORT must be an integer between 1 and 65535.");
+        }
+
+        builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
     }
 
     public static void AddHttpServices(WebApplicationBuilder builder, ServerOptions options)
@@ -72,7 +104,8 @@ public static class ServerHost
         })
         .AddMcp(authentication =>
         {
-            authentication.ResourceMetadataUri = new Uri("/.well-known/oauth-protected-resource/mcp", UriKind.Relative);
+            authentication.ResourceMetadataUri =
+                new Uri(entra.Resource, "/.well-known/oauth-protected-resource/mcp");
             authentication.ResourceMetadata = new ProtectedResourceMetadata
             {
                 Resource = entra.Resource.AbsoluteUri,

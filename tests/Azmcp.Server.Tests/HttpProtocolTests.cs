@@ -35,6 +35,55 @@ public sealed class HttpProtocolTests()
     private static string Issuer => $"https://login.microsoftonline.com/{AuthenticationTests.Tenant}/v2.0";
 
     [Fact]
+    public void AppServiceAssignedUrlIsPreservedWithoutExplicitOverride()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Configuration["urls"] = "http://127.0.0.1:7431";
+
+        ServerHost.ConfigureHttpUrls(builder, new ServerOptions(null, false));
+
+        Assert.Equal("http://127.0.0.1:7431", builder.Configuration["urls"]);
+    }
+
+    [Fact]
+    public void AppServiceAssignedPortIsUsedWithoutConfiguredUrl()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+
+        ServerHost.ConfigureHttpUrls(
+            builder,
+            new ServerOptions(null, false),
+            "7431");
+
+        Assert.Equal("http://127.0.0.1:7431", builder.Configuration["urls"]);
+    }
+
+    [Fact]
+    public void InvalidAppServiceAssignedPortFailsExplicitly()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+
+        Assert.Throws<ToolInputException>(() =>
+            ServerHost.ConfigureHttpUrls(
+                builder,
+                new ServerOptions(null, false),
+                "invalid"));
+    }
+
+    [Fact]
+    public void ExplicitUrlOverridesConfiguredHostUrl()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Configuration["urls"] = "http://127.0.0.1:7431";
+
+        ServerHost.ConfigureHttpUrls(
+            builder,
+            new ServerOptions("http://127.0.0.1:5100", false));
+
+        Assert.Equal("http://127.0.0.1:5100", builder.Configuration["urls"]);
+    }
+
+    [Fact]
     public async Task LoggingLevelsFollowConfiguredCategoryOverrides()
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -85,7 +134,9 @@ public sealed class HttpProtocolTests()
         using var response = await client.SendAsync(Request(), TestContext.Current.CancellationToken);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-        Assert.Contains("resource_metadata", response.Headers.WwwAuthenticate.ToString());
+        Assert.Contains(
+            "resource_metadata=\"http://localhost/.well-known/oauth-protected-resource/mcp\"",
+            response.Headers.WwwAuthenticate.ToString());
         using var metadata = await client.GetAsync(
             "/.well-known/oauth-protected-resource/mcp", TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, metadata.StatusCode);

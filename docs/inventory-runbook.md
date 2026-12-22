@@ -4,6 +4,32 @@
 Azure discovery and publishes the result to PostgreSQL from one Azure Automation PowerShell job.
 It currently targets Azure China and uses an Automation system-assigned managed identity.
 
+## Initialize deployment variables
+
+Run this block once in the PowerShell session. Replace each `<...>` value once:
+
+```powershell
+$SubscriptionId = '<subscription-id>'
+$ResourceGroupName = '<resource-group-name>'
+$Location = '<azure-region>'
+$TenantId = '<tenant-id>'
+$ControlPlaneDeploymentName = 'azmcp-control-plane'
+
+az cloud set --name AzureChinaCloud
+az login --tenant $TenantId
+az account set --subscription $SubscriptionId
+
+$ControlOutputs = az deployment sub show `
+  --subscription $SubscriptionId `
+  --name $ControlPlaneDeploymentName `
+  --query 'properties.outputs' `
+  --output json | ConvertFrom-Json
+
+$AutomationAccountName = (
+    $ControlOutputs.automationAccountResourceId.value -split '/'
+)[-1]
+```
+
 ## Collection and publication
 
 The Runbook:
@@ -71,8 +97,8 @@ Scheduling is disabled by default.
 
 ```powershell
 az deployment sub what-if `
-  --subscription '4157b2d1-e1d0-4c44-8ef3-2bcda2f98d56' `
-  --location 'chinanorth3' `
+  --subscription $SubscriptionId `
+  --location $Location `
   --template-file .\infra\control-plane\main.bicep `
   --parameters .\infra\control-plane\main.bicepparam
 ```
@@ -81,9 +107,9 @@ Then publish and verify the source:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\Deploy-InventoryRunbook.ps1 `
-  -SubscriptionId '<subscription-id>' `
-  -ResourceGroupName '<resource-group>' `
-  -AutomationAccountName '<automation-account>'
+  -SubscriptionId $SubscriptionId `
+  -ResourceGroupName $ResourceGroupName `
+  -AutomationAccountName $AutomationAccountName
 ```
 
 Run a manual job with the parameters above before enabling a schedule. The deployment script

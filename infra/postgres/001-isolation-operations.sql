@@ -71,3 +71,4 @@ COMMIT;
 -- GRANT SELECT, INSERT ON isolation.operations TO "<control-service-principal>";
 -- GRANT UPDATE (status, completed_at, outcome) ON isolation.operations TO "<control-service-principal>";
 -- GRANT INSERT ON isolation.service_logs TO "<control-service-principal>";
+-- GRANT SELECT (log_id) ON isolation.service_logs TO "<control-service-principal>";

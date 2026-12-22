@@ -6,6 +6,8 @@ single guarded `isolate` MCP tool for an App Service target identified by invent
 The repository also contains the Azure China inventory Automation Runbook that supplies those
 candidate mappings. See the [inventory Runbook guide](docs/inventory-runbook.md) and the
 [isolation integration guide](docs/isolation-mcp.md).
+To create approved Web App and Function App lab targets, follow the
+[isolation target deployment guide](docs/isolation-target-deployment.md).
 
 ## Requirements
 
@@ -63,6 +65,8 @@ repository automatically.
 For the direct App Service deployment, reconciliation or creation of the Automation and PostgreSQL
 resources, and required post-deployment database steps, see the
 [control-plane deployment guide](docs/control-plane-deployment.md).
+The guide includes the build, package, ZIP deployment, App Service restart, worker startup
+verification, preview-only MCP smoke test, and Runbook publication sequence.
 The same control-plane Bicep deployment includes the Automation inventory Scanner Runbook shell,
 Reader assignments, optional schedule, and the existing PostgreSQL Flexible Server configuration.
 Before deploying, create or reconcile the MCP server Entra registration with

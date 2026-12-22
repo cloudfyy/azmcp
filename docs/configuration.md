@@ -127,8 +127,10 @@ identity, subscription, and region must belong to or be available in the selecte
 For Azure CLI authentication:
 
 ```powershell
+$TenantId = '<tenant-id>'
+
 az cloud set --name AzureChinaCloud
-az login --tenant <china-tenant-id>
+az login --tenant $TenantId
 ```
 
 `az cloud set` changes the active cloud for the current CLI profile; coordinate the change if

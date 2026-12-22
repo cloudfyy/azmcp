@@ -39,6 +39,7 @@ var notificationRecipientSettings = toObject(
 var notificationSubjectPrefix = concat('[', 'Emergency Isolation]')
 var baseAppSettings = {
   ASPNETCORE_ENVIRONMENT: 'Production'
+  ASPNETCORE_FORWARDEDHEADERS_ENABLED: 'true'
   DOTNET_ENVIRONMENT: 'Production'
   AzureAuth__Cloud: 'AzureChina'
   AzureAuth__Strategy: 'HostingEnvironmentIdentity'

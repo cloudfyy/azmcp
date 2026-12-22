@@ -4,6 +4,8 @@ targetScope = 'resourceGroup'
 param location string
 
 @description('Short workload name used in derived resource names.')
+@minLength(3)
+@maxLength(18)
 param workloadName string
 
 @description('Dedicated App Service Plan SKU.')
@@ -24,7 +26,7 @@ param logAnalyticsWorkspaceResourceId string
 var suffix = toLower(uniqueString(resourceGroup().id, workloadName))
 var planName = take('asp-${workloadName}-${suffix}', 40)
 var functionAppName = take('func-${workloadName}-${suffix}', 60)
-var storageAccountName = take(replace('st${suffix}', '-', ''), 24)
+var storageAccountName = 'stg${suffix}'
 var storageRoleDefinitionIds = [
   'b7e6dc6d-f1e8-4753-8033-0f276bb0955b' // Storage Blob Data Owner
   '974c5e8b-45b9-4653-ba55-5f855dd0fb88' // Storage Queue Data Contributor

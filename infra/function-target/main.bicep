@@ -35,7 +35,7 @@ param healthCheckPath string = ''
 param logAnalyticsWorkspaceResourceId string = ''
 
 module target './modules/function-target.bicep' = {
-  name: 'function-isolation-target'
+  name: 'function-isolation-target-module'
   params: {
     location: location
     workloadName: workloadName

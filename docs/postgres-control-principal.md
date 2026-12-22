@@ -13,10 +13,79 @@ It is not:
 The control App Service uses its managed identity to acquire an Azure Database for PostgreSQL
 token and connects with the configured `Isolation__PostgresUsername`.
 
-## Determine the principal name
+## Initialize deployment and SQL variables
+
+Run this block once in PowerShell. Replace every `<...>` value once; later commands derive the
+Web App name, PostgreSQL principal name, managed-identity object ID, and tenant ID from Azure:
+
+```powershell
+$SubscriptionId = '<subscription-id>'
+$ResourceGroupName = '<resource-group-name>'
+$LoginTenantId = '<tenant-id>'
+$ControlPlaneDeploymentName = 'azmcp-control-plane'
+
+az cloud set --name AzureChinaCloud
+az login --tenant $LoginTenantId
+az account set --subscription $SubscriptionId
+
+$ControlOutputs = az deployment sub show `
+  --subscription $SubscriptionId `
+  --name $ControlPlaneDeploymentName `
+  --query 'properties.outputs' `
+  --output json | ConvertFrom-Json
+
+$ControlWebAppName = $ControlOutputs.webAppName.value
+$ControlPostgresPrincipalName = $ControlOutputs.postgresPrincipalName.value
+$ControlManagedIdentityObjectId = $ControlOutputs.webAppPrincipalId.value
+$PostgresDatabaseName = $ControlOutputs.postgresDatabaseName.value
+$TenantId = az account show --query tenantId --output tsv
+
+[PSCustomObject]@{
+    SubscriptionId = $SubscriptionId
+    ResourceGroupName = $ResourceGroupName
+    WebAppName = $ControlWebAppName
+    PostgreSqlPrincipalName = $ControlPostgresPrincipalName
+    ManagedIdentityObjectId = $ControlManagedIdentityObjectId
+    TenantId = $TenantId
+}
+```
+
+Generate the SQL session initialization block from those PowerShell variables:
+
+```powershell
+$SqlSessionInitialization = @"
+SELECT
+    set_config(
+        'azmcp.control_postgres_principal_name',
+        '$ControlPostgresPrincipalName',
+        false
+    ) AS control_postgres_principal_name,
+    set_config(
+        'azmcp.control_managed_identity_object_id',
+        '$ControlManagedIdentityObjectId',
+        false
+    ) AS control_managed_identity_object_id,
+    set_config(
+        'azmcp.tenant_id',
+        '$TenantId',
+        false
+    ) AS tenant_id,
+    set_config(
+        'azmcp.postgres_database_name',
+        '$PostgresDatabaseName',
+        false
+    ) AS postgres_database_name;
+"@
+
+$SqlSessionInitialization
+```
+
+Copy the generated SQL once into the `postgres` query session. After switching to the database
+named by `$PostgresDatabaseName`, paste the same initialization SQL again because custom session
+settings do not survive a database/connection switch.
 
 In the Bicep template, `postgresPrincipalName` defaults to an empty string. The resolved value is
-therefore the generated Web App name:
+the generated Web App name:
 
 ```text
 resolvedPostgresPrincipalName = empty(postgresPrincipalName)
@@ -24,47 +93,13 @@ resolvedPostgresPrincipalName = empty(postgresPrincipalName)
   : postgresPrincipalName
 ```
 
-For the current deployment:
-
-```text
-Web App name:                    app-azmcp-test-libspl3jj7
-PostgreSQL role name:            app-azmcp-test-libspl3jj7
-Managed identity object ID:      7c50f9b8-95a7-4569-a535-fa5f0d7a5988
-Tenant ID:                       e8c0f7f4-ac60-41d9-84e5-947027d21034
-```
-
-For a new deployment, obtain the values instead of hardcoding the current names:
-
-```powershell
-$deploymentName = 'azmcp-control-plane'
-$subscriptionId = '4157b2d1-e1d0-4c44-8ef3-2bcda2f98d56'
-
-$outputs = az deployment sub show `
-  --subscription $subscriptionId `
-  --name $deploymentName `
-  --query 'properties.outputs' `
-  --output json | ConvertFrom-Json
-
-$principalName = $outputs.postgresPrincipalName.value
-$principalObjectId = $outputs.webAppPrincipalId.value
-$webAppName = $outputs.webAppName.value
-$tenantId = az account show --query tenantId --output tsv
-
-[PSCustomObject]@{
-    WebAppName = $webAppName
-    PostgreSqlPrincipalName = $principalName
-    ManagedIdentityObjectId = $principalObjectId
-    TenantId = $tenantId
-}
-```
-
 Verify the identity directly when needed:
 
 ```powershell
 az webapp identity show `
-  --subscription '4157b2d1-e1d0-4c44-8ef3-2bcda2f98d56' `
-  --resource-group 'pgsqltest' `
-  --name 'app-azmcp-test-libspl3jj7' `
+  --subscription $SubscriptionId `
+  --resource-group $ResourceGroupName `
+  --name $ControlWebAppName `
   --output json
 ```
 
@@ -90,12 +125,12 @@ In VS Code, select the `postgres` database in the connection/database dropdown, 
 ```sql
 SELECT *
 FROM pg_catalog.pgaadauth_create_principal_with_oid(
-    'app-azmcp-test-libspl3jj7',
-    '7c50f9b8-95a7-4569-a535-fa5f0d7a5988',
+    current_setting('azmcp.control_postgres_principal_name'),
+    current_setting('azmcp.control_managed_identity_object_id'),
     'service',
     false,
     false,
-    'e8c0f7f4-ac60-41d9-84e5-947027d21034',
+    current_setting('azmcp.tenant_id'),
     false
 );
 ```
@@ -104,57 +139,83 @@ Arguments:
 
 | Position | Value | Purpose |
 | --- | --- | --- |
-| 1 | `app-azmcp-test-libspl3jj7` | PostgreSQL role name; must match `Isolation__PostgresUsername`. |
-| 2 | `7c50f9b8-95a7-4569-a535-fa5f0d7a5988` | App Service system-managed identity object ID. |
+| 1 | `current_setting('azmcp.control_postgres_principal_name')` | PostgreSQL role name; must match `Isolation__PostgresUsername`. |
+| 2 | `current_setting('azmcp.control_managed_identity_object_id')` | App Service system-managed identity object ID. |
 | 3 | `service` | Service principal / managed identity object type. |
 | 4 | `false` | Do not make the control role a PostgreSQL administrator. |
 | 5 | `false` | Do not enforce the token MFA claim for this service identity. |
-| 6 | `e8c0f7f4-ac60-41d9-84e5-947027d21034` | Entra tenant ID. |
+| 6 | `current_setting('azmcp.tenant_id')` | Entra tenant ID. |
 | 7 | `false` | Validate the service principal rather than skipping validation. |
 
-After the role is created, switch the connection to `inventory` before running the grants in the
-next section. A role name that changes across deployments requires a new mapping and grants.
+After the role is created, switch the connection to `$PostgresDatabaseName` before running the
+grants in the next section. A role name that changes across deployments requires a new mapping
+and grants.
 
 ## 2. Apply the minimum grants
 
-Connect to the **`inventory` database** as the PostgreSQL Entra administrator and run:
+Connect to the database named by **`$PostgresDatabaseName`** as the PostgreSQL Entra administrator
+and run:
 
 ```sql
-GRANT CONNECT ON DATABASE inventory
-    TO "app-azmcp-test-libspl3jj7";
-
-GRANT USAGE ON SCHEMA inventory, isolation
-    TO "app-azmcp-test-libspl3jj7";
-
-GRANT SELECT ON inventory.generations, inventory.mappings
-    TO "app-azmcp-test-libspl3jj7";
-
-GRANT SELECT, INSERT ON isolation.operations
-    TO "app-azmcp-test-libspl3jj7";
-
-GRANT UPDATE (
-    status, completed_at, outcome,
-    queued_at, started_at, verifying_at,
-    attempt_count, next_attempt_at, last_error,
-    lease_owner, lease_expires_at
-) ON isolation.operations
-    TO "app-azmcp-test-libspl3jj7";
-
-GRANT INSERT ON isolation.service_logs
-    TO "app-azmcp-test-libspl3jj7";
-
-GRANT SELECT, INSERT ON isolation.notifications
-    TO "app-azmcp-test-libspl3jj7";
-
-GRANT UPDATE (
-    status, attempt_count, next_attempt_at,
-    lease_owner, lease_expires_at, last_error, accepted_at
-) ON isolation.notifications
-    TO "app-azmcp-test-libspl3jj7";
+DO $grants$
+DECLARE
+    principal_name text := current_setting('azmcp.control_postgres_principal_name');
+    database_name text := current_setting('azmcp.postgres_database_name');
+BEGIN
+    EXECUTE format(
+        'GRANT CONNECT ON DATABASE %I TO %I',
+        database_name,
+        principal_name
+    );
+    EXECUTE format(
+        'GRANT USAGE ON SCHEMA inventory, isolation TO %I',
+        principal_name
+    );
+    EXECUTE format(
+        'GRANT SELECT ON inventory.generations, inventory.mappings TO %I',
+        principal_name
+    );
+    EXECUTE format(
+        'GRANT SELECT, INSERT ON isolation.operations TO %I',
+        principal_name
+    );
+    EXECUTE format(
+        'GRANT UPDATE (
+            status, completed_at, outcome,
+            queued_at, started_at, verifying_at,
+            attempt_count, next_attempt_at, last_error,
+            lease_owner, lease_expires_at
+        ) ON isolation.operations TO %I',
+        principal_name
+    );
+    EXECUTE format(
+        'GRANT INSERT ON isolation.service_logs TO %I',
+        principal_name
+    );
+    EXECUTE format(
+        'GRANT SELECT (log_id) ON isolation.service_logs TO %I',
+        principal_name
+    );
+    EXECUTE format(
+        'GRANT SELECT, INSERT ON isolation.notifications TO %I',
+        principal_name
+    );
+    EXECUTE format(
+        'GRANT UPDATE (
+            status, attempt_count, next_attempt_at,
+            lease_owner, lease_expires_at, last_error, accepted_at
+        ) ON isolation.notifications TO %I',
+        principal_name
+    );
+END
+$grants$;
 ```
 
 These grants intentionally do not provide PostgreSQL administrator privileges, delete permission,
-schema DDL permission, or application-level read access to `isolation.service_logs`.
+schema DDL permission, or application-level read access to log content. The `SELECT` grant on
+`service_logs.log_id` is required by `INSERT ... ON CONFLICT (log_id) DO NOTHING` so the
+idempotent log sink can detect a duplicate UUID without reading message, context, or properties
+columns.
 
 ## 3. Verify
 
@@ -169,69 +230,76 @@ SELECT
     ismfa,
     isadmin
 FROM pg_catalog.pgaadauth_list_principals(false)
-WHERE rolname = 'app-azmcp-test-libspl3jj7';
+WHERE rolname::text =
+    current_setting('azmcp.control_postgres_principal_name');
 ```
 
-Expected identity:
+Expected identity values must match the PowerShell variables initialized at the beginning:
 
 ```text
-rolname:        app-azmcp-test-libspl3jj7
+rolname:        $ControlPostgresPrincipalName
 principaltype:  service
-objectid:       7c50f9b8-95a7-4569-a535-fa5f0d7a5988
-tenantid:       e8c0f7f4-ac60-41d9-84e5-947027d21034
+objectid:       $ControlManagedIdentityObjectId
+tenantid:       $TenantId
 ismfa:          0
 isadmin:        0
 ```
 
-From `inventory`, verify the effective privileges:
+From `$PostgresDatabaseName`, verify the effective privileges:
 
 ```sql
 SELECT
     has_database_privilege(
-        'app-azmcp-test-libspl3jj7',
-        'inventory',
+        current_setting('azmcp.control_postgres_principal_name'),
+        current_setting('azmcp.postgres_database_name'),
         'CONNECT'
     ) AS can_connect,
     has_schema_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'inventory',
         'USAGE'
     ) AS inventory_usage,
     has_schema_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation',
         'USAGE'
     ) AS isolation_usage,
     has_table_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation.operations',
         'SELECT'
     ) AS can_read_operations,
     has_any_column_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation.operations',
         'UPDATE'
     ) AS can_update_operations,
     has_table_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation.notifications',
         'SELECT'
     ) AS can_read_notifications,
     has_table_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation.notifications',
         'INSERT'
     ) AS can_insert_notifications,
     has_any_column_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation.notifications',
         'UPDATE'
     ) AS can_update_notifications,
     has_table_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation.service_logs',
         'INSERT'
-    ) AS can_insert_service_logs;
+    ) AS can_insert_service_logs,
+    has_column_privilege(
+        current_setting('azmcp.control_postgres_principal_name'),
+        'isolation.service_logs',
+        'log_id',
+        'SELECT'
+    ) AS can_select_log_ids;
 ```
 
 All returned values should be `true`.
@@ -239,7 +307,8 @@ All returned values should be `true`.
 ### Verify column-level update grants
 
 Table-level `UPDATE` is intentionally false because the control principal receives updates only on
-the columns needed by the workers. In `inventory`, verify all allowed update columns with:
+the columns needed by the workers. In `$PostgresDatabaseName`, verify all allowed update columns
+with:
 
 ```sql
 SELECT
@@ -253,18 +322,18 @@ FROM (
         'isolation.operations'::text AS table_name,
         column_name,
         has_column_privilege(
-            'app-azmcp-test-libspl3jj7',
+            current_setting('azmcp.control_postgres_principal_name'),
             'isolation.operations',
             column_name,
             'UPDATE'
         ) AS is_updatable,
         has_table_privilege(
-            'app-azmcp-test-libspl3jj7',
+            current_setting('azmcp.control_postgres_principal_name'),
             'isolation.operations',
             'SELECT'
         ) AS is_selectable,
         has_table_privilege(
-            'app-azmcp-test-libspl3jj7',
+            current_setting('azmcp.control_postgres_principal_name'),
             'isolation.operations',
             'DELETE'
         ) AS is_deletable
@@ -280,18 +349,18 @@ FROM (
         'isolation.notifications'::text,
         column_name,
         has_column_privilege(
-            'app-azmcp-test-libspl3jj7',
+            current_setting('azmcp.control_postgres_principal_name'),
             'isolation.notifications',
             column_name,
             'UPDATE'
         ),
         has_table_privilege(
-            'app-azmcp-test-libspl3jj7',
+            current_setting('azmcp.control_postgres_principal_name'),
             'isolation.notifications',
             'SELECT'
         ),
         has_table_privilege(
-            'app-azmcp-test-libspl3jj7',
+            current_setting('azmcp.control_postgres_principal_name'),
             'isolation.notifications',
             'DELETE'
         )
@@ -313,22 +382,28 @@ is_selectable = true
 is_deletable = false
 ```
 
-Also verify the logging boundary in `inventory`:
+Also verify the logging boundary in `$PostgresDatabaseName`:
 
 ```sql
 SELECT
     has_table_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation.service_logs',
         'INSERT'
     ) AS can_insert_service_logs,
+    has_column_privilege(
+        current_setting('azmcp.control_postgres_principal_name'),
+        'isolation.service_logs',
+        'log_id',
+        'SELECT'
+    ) AS can_select_log_ids,
     has_table_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation.service_logs',
         'SELECT'
     ) AS can_read_service_logs,
     has_table_privilege(
-        'app-azmcp-test-libspl3jj7',
+        current_setting('azmcp.control_postgres_principal_name'),
         'isolation.service_logs',
         'DELETE'
     ) AS can_delete_service_logs;
@@ -338,6 +413,7 @@ Expected result:
 
 ```text
 can_insert_service_logs = true
+can_select_log_ids      = true
 can_read_service_logs   = false
 can_delete_service_logs = false
 ```
@@ -352,7 +428,7 @@ After any recreation:
 
 1. Read `webAppName`, `webAppPrincipalId`, and `postgresPrincipalName` from the deployment outputs.
 2. Create or update the PostgreSQL principal mapping in `postgres`.
-3. Apply the grants in `inventory`.
+3. Apply the grants in `$PostgresDatabaseName`.
 4. Restart the App Service after changing the principal mapping or username.
 5. Revoke obsolete roles only after confirming no active deployment or job uses them.
 

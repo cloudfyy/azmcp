@@ -50,11 +50,16 @@ The Windows App Service must use the .NET 10 runtime. The publish output include
 - `azmcp-quar.dll` and its dependency files.
 - `azmcp-quar.runtimeconfig.json` and `.deps.json`.
 - `appsettings.json`.
-- `web.config`, which starts `dotnet .\azmcp-quar.dll`.
+- `web.config`, which starts `dotnet .\azmcp-quar.dll` with out-of-process hosting.
 
 Self-contained publishing is unnecessary for App Service because the platform supplies the
 runtime. Framework-dependent deployment keeps the package smaller and allows App Service
 runtime patching. Use self-contained only for a host that does not provide .NET 10.
+
+The Windows App Service package uses `hostingModel="outofprocess"`. The App Service deployment
+for this control plane uses the .NET 10 shared runtime but IIS starts the Kestrel child process
+through ANCM instead of loading CoreCLR directly into the IIS worker. This avoids the
+in-process initialization timeout seen during Azure China validation.
 
 Run the package locally through the installed .NET 10 runtime:
 

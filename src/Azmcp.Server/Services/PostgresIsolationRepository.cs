@@ -258,6 +258,7 @@ public sealed class PostgresIsolationRepository(
                 await using var reader = await select.ExecuteReaderAsync(cancellationToken);
                 if (!await reader.ReadAsync(cancellationToken))
                 {
+                    await reader.CloseAsync();
                     await transaction.CommitAsync(cancellationToken);
                     return null;
                 }
