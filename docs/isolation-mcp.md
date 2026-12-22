@@ -169,7 +169,8 @@ produce a plan. Multiple or protected candidates require a different selection a
 confirmed. Deployment slots (`Microsoft.Web/sites/slots`) are intentionally not supported by the
 current isolator.
 
-For a deployable optional Function App target, see
+For deployable optional targets, see
+[Web App target infrastructure](appservice-target.md) and
 [Function App target infrastructure](function-app-target.md).
 
 ### Confirm and queue
