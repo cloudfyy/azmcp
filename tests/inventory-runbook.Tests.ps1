@@ -22,6 +22,11 @@ if ($selfTestOutput -notcontains 'Runbook self-tests passed.') {
     throw 'The inventory Runbook self-test failed.'
 }
 
+$help = Get-Help -Name $runbook -Full
+if (-not $help.Synopsis -or -not $help.Description) {
+    throw 'The inventory Runbook is missing comment-based help.'
+}
+
 $previousPreference = $PSNativeCommandUseErrorActionPreference
 try {
     $PSNativeCommandUseErrorActionPreference = $false

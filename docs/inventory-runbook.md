@@ -32,6 +32,7 @@ The Runbook never calls an Azure write endpoint and is not an isolation or rollb
 | `PostgresTokenResource` | OAuth resource for PostgreSQL tokens. The Azure China default is `https://ossrdbms-aad.database.chinacloudapi.cn`. |
 | `ArmEndpoint` | ARM endpoint; defaults to Azure China. |
 | `DnsOverHttpsUrl` | DoH endpoint; defaults to AliDNS. |
+| `DnsParallelism` | Maximum concurrent hostname resolutions; defaults to `12` and accepts `1` to `32`. |
 | `MaxHostNames` | Fails safely if a scan exceeds the configured host-name limit. |
 | `SkipDatabasePublish` | Read-only collection mode for validation; not intended for scheduled operation. |
 | `SelfTest` | Runs dependency-free unit checks and exits without Azure access. |
@@ -88,6 +89,12 @@ Run:
 
 ```powershell
 pwsh -NoProfile -File .\tests\inventory-runbook.Tests.ps1
+```
+
+Display the built-in parameter and usage help with:
+
+```powershell
+Get-Help .\runbooks\Scan-AzurePublicInventory.ps1 -Full
 ```
 
 The live Azure China test validated:

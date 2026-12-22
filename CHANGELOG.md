@@ -16,6 +16,8 @@
   retries, status queries, MRTR Elicitation approval, and explicit confirmation fallback.
 - Added optional Microsoft Graph terminal-operation email notifications using a PostgreSQL
   outbox, Azure China Graph endpoint selection, and configurable sender/recipient addresses.
+- Added comment-based `Get-Help` content and operator comments to the Azure inventory Runbook,
+  plus expanded Runbook documentation.
 - Added standalone Bicep targets for public Web Apps and Function Apps used by the guarded
   isolation flow.
 

@@ -1,5 +1,68 @@
 #Requires -Version 7.6
 
+<#
+.SYNOPSIS
+从 Azure China Resource Graph 和 DNS 发现公网资产，并将库存快照发布到 PostgreSQL。
+
+.DESCRIPTION
+此 Runbook 使用 Azure Automation 系统分配的托管标识只读扫描指定订阅中的
+Azure 公开 IP、公开端口、服务端点和 Azure DNS 记录。
+
+扫描只保留证据和资源映射，不修改 Azure 资源。数据库发布使用单个 PostgreSQL
+事务；任一收集或发布步骤失败时不会替换最后成功的库存代次。
+
+.PARAMETER SubscriptionIds
+逗号、空格或分号分隔的订阅 ID。每个值必须是有效的非空 GUID。
+
+.PARAMETER PostgresHost
+PostgreSQL Flexible Server 的完全限定域名。发布数据库时必需。
+
+.PARAMETER PostgresDatabase
+保存库存代次和映射的 PostgreSQL 数据库名称。
+
+.PARAMETER IdentityName
+Azure Automation 托管标识对应的 PostgreSQL Entra 主体名称。
+
+.PARAMETER ArmEndpoint
+Azure Resource Manager 和 Azure CLI 所使用的云端点。
+
+.PARAMETER PostgresTokenResource
+申请 PostgreSQL Entra 访问令牌时使用的 OAuth 资源/Audience。
+这是令牌受众，不是数据库主机名。
+
+.PARAMETER DnsOverHttpsUrl
+用于解析主机名的 DNS over HTTPS 端点。
+
+.PARAMETER DnsParallelism
+同时解析主机名的最大并行度，范围为 1 到 32。
+
+.PARAMETER MaxHostNames
+单次扫描允许解析的最大主机名数量，范围为 1 到 50000。
+
+.PARAMETER SkipDatabasePublish
+只收集并输出库存，不发布到 PostgreSQL。用于诊断和本地验证。
+
+.PARAMETER SelfTest
+运行不依赖 Azure 或数据库的内置单元检查，然后退出。
+
+.EXAMPLE
+.\Scan-AzurePublicInventory.ps1 -SubscriptionIds '<subscription-id>' `
+    -PostgresHost '<server>.postgres.database.chinacloudapi.cn' `
+    -IdentityName '<managed-identity-name>'
+
+扫描一个订阅并发布到 PostgreSQL。
+
+.EXAMPLE
+.\Scan-AzurePublicInventory.ps1 -SubscriptionIds '<subscription-id>' -SkipDatabasePublish
+
+只收集库存并输出摘要，不需要数据库连接。
+
+.NOTES
+Runbook 需要 Azure Automation 的 IDENTITY_ENDPOINT 和 IDENTITY_HEADER 环境变量。
+托管标识至少需要对每个指定订阅执行只读资源发现所需的 Reader 权限。
+运行时会从 NuGet 下载并验证 Npgsql 包，因此 Automation 沙箱必须允许访问 NuGet.org。
+#>
+
 [CmdletBinding()]
 param(
     [string] $SubscriptionIds,
@@ -215,6 +278,7 @@ function Add-InventoryMapping {
 function Get-ManagedIdentityToken {
     param([string] $Resource)
 
+    # 缓存令牌时同时检查资源受众，避免 ARM 令牌误用于 PostgreSQL。
     if ($script:ArmToken -and $Resource -ieq $script:ArmToken.Resource -and
         $script:ArmTokenExpiresAt -gt [DateTimeOffset]::UtcNow.AddMinutes(5)) {
         return $script:ArmToken.Token
@@ -805,6 +869,7 @@ function Invoke-InventoryScan {
     $subscriptions = [System.Collections.Generic.Dictionary[string, object]]::new(
         [System.StringComparer]::OrdinalIgnoreCase)
 
+    # 每次扫描先验证订阅状态，再收集 Resource Graph 和 ARM/DNS 证据。
     foreach ($subscriptionId in $SubscriptionIdList) {
         $metadata = Invoke-ArmRequest -ArmEndpoint $ArmEndpoint `
             -Uri "/subscriptions/${subscriptionId}?api-version=2020-01-01"
@@ -1072,6 +1137,7 @@ function Invoke-InventoryScan {
         throw "DNS resolution failed for $dnsErrors of $($hostNames.Count) host names; no inventory generation was published."
     }
 
+    # 所有收集步骤成功后才进入数据库事务，确保失败不会发布不完整代次。
     $mappings = @($mappingIndex.Values | Sort-Object subscription_id, ip_address, hostname, resource_id, evidence_source)
     $summary = [ordered]@{
         generationId = $generationId
