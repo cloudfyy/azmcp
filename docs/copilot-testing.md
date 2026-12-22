@@ -151,8 +151,9 @@ Use reason: <audit-reason>.
 Do not repeat the cancellation if the result is already Cancelled.
 ```
 
-Do not attempt cancellation after `Running` begins. Terminal operations, including `Isolated`,
-cannot be cancelled.
+Do not attempt cancellation after the preview expires or `Running` begins. Terminal operations,
+including `Expired` and `Isolated`, cannot be cancelled. The Worker persists `Expired` on its next
+poll; `status` and `query` display the effective expired state immediately.
 
 ## Observe the worker
 

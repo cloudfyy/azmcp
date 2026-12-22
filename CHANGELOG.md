@@ -16,6 +16,8 @@
   retries, status queries, MRTR Elicitation approval, and explicit confirmation fallback.
 - Added caller-scoped isolation task search by IP address, hostname, or resource ID, plus safe
   cancellation for `PendingApproval` and `Queued` operations.
+- Added a background `Expired` transition for unconfirmed previews so expired tasks cannot be
+  confirmed or cancelled and remain visible as terminal audit records.
 - Added optional Microsoft Graph terminal-operation email notifications using a PostgreSQL
   outbox, Azure China Graph endpoint selection, and configurable sender/recipient addresses.
 - Added comment-based `Get-Help` content and operator comments to the Azure inventory Runbook,

@@ -114,6 +114,14 @@ public sealed class IsolateCommandTests
         Assert.DoesNotContain(
             confirm.GetProperty("required").EnumerateArray().Select(element => element.GetString()),
             required => required == "confirmation");
+        var query = actions[4];
+        Assert.Contains(
+            query.GetProperty("properties")
+                .GetProperty("operationStatus")
+                .GetProperty("enum")
+                .EnumerateArray()
+                .Select(status => status.GetString()),
+            status => status == IsolationOperationStatus.Expired);
         Assert.True(tool.OutputSchema?.GetProperty("properties")
             .TryGetProperty("manualRollbackSteps", out _));
         Assert.True(tool.OutputSchema?.GetProperty("properties")

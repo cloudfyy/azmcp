@@ -56,6 +56,10 @@ Values shown for `appsettings.json` are the committed defaults.
 | `Logging:LogLevel:Microsoft.AspNetCore` | `Logging__LogLevel__Microsoft.AspNetCore` | `Warning` | ASP.NET Core log level. |
 | `Logging:LogLevel:Azure` | `Logging__LogLevel__Azure` | `Warning` | Azure SDK log level. |
 
+`Expired` and `Cancelled` are terminal audit states but intentionally do not create isolation email
+notifications. Preview expiration is processed by the isolation Worker, so
+`Isolation__WorkerEnabled` must remain enabled for persisted cleanup.
+
 Hosting environment credentials use Azure Identity's own variables, such as `AZURE_TENANT_ID`,
 `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`; `Entra__ClientSecret` is for HTTP OBO and does
 not configure `EnvironmentCredential`.

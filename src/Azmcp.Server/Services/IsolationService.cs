@@ -236,19 +236,25 @@ public sealed class IsolationService(
             throw new ToolInputException("The confirmation planDigest does not match the preview.", 409);
         }
 
+        if (operation.Status == IsolationOperationStatus.Expired
+            || (operation.Status == IsolationOperationStatus.PendingApproval
+                && DateTimeOffset.UtcNow >= operation.ExpiresAt))
+        {
+            if (operation.Status == IsolationOperationStatus.PendingApproval)
+            {
+                await repository.ExpirePreviewAsync(
+                    operation.OperationId,
+                    IsolationOperation.PreviewExpiredOutcome,
+                    cancellationToken);
+            }
+
+            throw new ToolInputException("The isolation preview expired. Create a new preview.", 409);
+        }
+
         if (operation.Status is not IsolationOperationStatus.PendingApproval)
         {
             ValidateConfirmation(operation, options.Confirmation, required: options.Confirmation is not null);
             return OperationResult(operation, "confirm");
-        }
-
-        if (DateTimeOffset.UtcNow >= operation.ExpiresAt)
-        {
-            await repository.ExpirePreviewAsync(
-                operation.OperationId,
-                "Preview expired before confirmation.",
-                cancellationToken);
-            throw new ToolInputException("The isolation preview expired. Create a new preview.", 409);
         }
 
         if (options.Confirmation is null)
@@ -270,12 +276,17 @@ public sealed class IsolationService(
                 {
                     await repository.ExpirePreviewAsync(
                         operation.OperationId,
-                        "Preview expired before queue transition.",
+                        IsolationOperation.PreviewExpiredOutcome,
                         cancellationToken);
                     throw new ToolInputException("The isolation preview expired before it could be queued.", 409);
                 }
 
                 throw new ToolInputException("The isolation operation could not be queued. Check its original state.", 409);
+            }
+
+            if (operation.Status == IsolationOperationStatus.Expired)
+            {
+                throw new ToolInputException("The isolation preview expired. Create a new preview.", 409);
             }
 
             return OperationResult(operation, "confirm");
@@ -371,8 +382,9 @@ public sealed class IsolationService(
             ValidateActor(operation, actorId);
         }
 
+        var effectiveNow = DateTimeOffset.UtcNow;
         var summaries = operations
-            .Select(IsolationOperationSummary.FromOperation)
+            .Select(operation => IsolationOperationSummary.FromOperation(operation, effectiveNow))
             .ToArray();
         logger.LogInformation(
             "Isolation operations queried. Status={Status} Limit={Limit} Count={Count}",
@@ -436,37 +448,51 @@ public sealed class IsolationService(
             AttemptCount: operation.AttemptCount);
 
     private IsolateResult OperationResult(IsolationOperation operation, string action) =>
-        new(
+        OperationResult(operation, action, DateTimeOffset.UtcNow);
+
+    private IsolateResult OperationResult(
+        IsolationOperation operation,
+        string action,
+        DateTimeOffset now)
+    {
+        var projected = operation.ProjectAt(now);
+        return new(
             action,
-            operation.Status,
-            operation.OperationId,
-            operation.Target,
+            projected.Status,
+            projected.OperationId,
+            projected.Target,
             [],
             [],
             null,
-            operation.Outcome ?? $"Operation is {operation.Status}.",
-            operation.Status == IsolationOperationStatus.Cancelled
+            projected.Outcome ?? $"Operation is {projected.Status}.",
+            projected.Status is IsolationOperationStatus.Cancelled or IsolationOperationStatus.Expired
                 ? []
-                : operation.ManualRollbackSteps,
-            operation.QueuedAt,
-            operation.StartedAt,
-            operation.VerifyingAt,
-            operation.CompletedAt,
-            operation.AttemptCount,
-            operation.NextAttemptAt,
-            operation.LastError);
+                : projected.ManualRollbackSteps,
+            projected.QueuedAt,
+            projected.StartedAt,
+            projected.VerifyingAt,
+            projected.CompletedAt,
+            projected.AttemptCount,
+            projected.NextAttemptAt,
+            projected.LastError);
+    }
 
     private static void EnsureCancellable(IsolationOperation operation)
     {
-        if (IsolationOperationStatus.CanCancel(operation.Status))
+        var now = DateTimeOffset.UtcNow;
+        var projected = operation.ProjectAt(now);
+        if (IsolationOperationStatus.CanCancel(
+                projected.Status,
+                projected.ExpiresAt,
+                now))
         {
             return;
         }
 
-        if (IsolationOperationStatus.IsTerminal(operation.Status))
+        if (IsolationOperationStatus.IsTerminal(projected.Status))
         {
             throw new ToolInputException(
-                $"The isolation operation is already in terminal status '{operation.Status}' and cannot be cancelled.",
+                $"The isolation operation is already in terminal status '{projected.Status}' and cannot be cancelled.",
                 409);
         }
 

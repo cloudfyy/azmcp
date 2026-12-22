@@ -30,6 +30,8 @@ public interface IIsolationRepository
         string outcome,
         CancellationToken cancellationToken);
 
+    Task<int> ExpirePendingPreviewsAsync(CancellationToken cancellationToken);
+
     Task<IsolationOperation?> ClaimNextAsync(
         string leaseOwner,
         TimeSpan leaseDuration,

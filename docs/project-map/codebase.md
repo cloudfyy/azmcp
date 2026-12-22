@@ -100,7 +100,7 @@ flowchart LR
 | `IsolationService.cs` | 业务编排：库存查找、计划摘要、批准绑定、入队、状态查询、取消和查询 |
 | `PostgresIsolationRepository.cs` | 库存读取、原子取消、调用者范围查询、操作持久化、租约、终态事务和通知 Outbox |
 | `AppServiceIsolationExecutor.cs` | ARM GET、只修改一个字段的条件 PATCH、回读基线 |
-| `IsolationWorker.cs` | 轮询并领取待执行操作 |
+| `IsolationWorker.cs` | 回收过期预览，并轮询领取待执行操作 |
 | `IsolationOperationProcessor.cs` | 基线核对、写入、回读、重试、失败对账 |
 | `IsolationSettings.cs` | 功能开关、保护资源、时效、Worker 与通知参数校验 |
 | `PostgresConnectionFactory.cs` | 使用 Entra 令牌建立 PostgreSQL 连接 |

@@ -11,7 +11,7 @@ public sealed class McpServerOptionsSetup(McpToolRouter commandRouter) : IConfig
     {
         options.ServerInfo = new Implementation { Name = "azmcp-resource-quarantine", Version = "0.1.0" };
         options.ServerInstructions =
-            "Manages approved Azure control operations. isolate supports preview, approval/queue, status, cancellation, and caller-scoped task query by IP address, hostname, or resource ID. Review and bind the preview digest. Confirm with user elicitation when supported or exact explicit confirmation. Cancel only pending or queued tasks, use status for the PostgreSQL worker result, and never retry an unknown write or execute restore automatically.";
+            "Manages approved Azure control operations. isolate supports preview, approval/queue, status, cancellation, and caller-scoped task query by IP address, hostname, or resource ID. Review and bind the preview digest. Confirm with user elicitation when supported or exact explicit confirmation. Cancel only unexpired pending or queued tasks, use status for the PostgreSQL worker result, and never retry an unknown write or execute restore automatically.";
         options.Handlers = new()
         {
             ListToolsHandler = commandRouter.ListToolsAsync,

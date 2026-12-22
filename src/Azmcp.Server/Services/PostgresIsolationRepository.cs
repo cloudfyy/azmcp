@@ -168,7 +168,14 @@ public sealed class PostgresIsolationRepository(
                     OR lower(target) = @target
                     OR lower(hostname) = @target
                   )
-              AND (@operationStatus IS NULL OR status = @operationStatus)
+              AND (
+                    @operationStatus IS NULL
+                    OR CASE
+                        WHEN status = 'PendingApproval' AND expires_at <= now()
+                            THEN 'Expired'
+                        ELSE status
+                       END = @operationStatus
+                  )
             ORDER BY created_at DESC, operation_id DESC
             LIMIT @limit
             """;
@@ -206,7 +213,10 @@ public sealed class PostgresIsolationRepository(
                 next_attempt_at = NULL
             WHERE operation_id = @operationId
               AND actor_id = @actorId
-              AND status IN ('PendingApproval', 'Queued')
+              AND (
+                    status = 'Queued'
+                    OR (status = 'PendingApproval' AND expires_at > now())
+                  )
             """;
         command.Parameters.AddWithValue("operationId", operationId);
         command.Parameters.AddWithValue("actorId", actorId);
@@ -241,40 +251,39 @@ public sealed class PostgresIsolationRepository(
         CancellationToken cancellationToken)
     {
         await using var connection = await connectionFactory.OpenAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
         command.CommandText = """
             UPDATE isolation.operations
-            SET status = 'Failed',
+            SET status = 'Expired',
                 outcome = @outcome,
                 completed_at = now(),
-                last_error = @outcome
+                last_error = NULL,
+                next_attempt_at = NULL
             WHERE operation_id = @operationId
               AND status = 'PendingApproval'
-            RETURNING target, ticket, resource_id, completed_at, status, outcome,
-                      public_network_access_before, manual_rollback_steps::text
+              AND expires_at <= now()
             """;
         command.Parameters.AddWithValue("operationId", operationId);
         command.Parameters.AddWithValue("outcome", outcome);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            await reader.CloseAsync();
-            await transaction.RollbackAsync(cancellationToken);
-            return false;
-        }
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
 
-        var completion = ReadCompletion(reader);
-        await reader.CloseAsync();
-        await TryInsertNotificationAsync(
-            connection,
-            transaction,
-            operationId,
-            completion,
-            cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return true;
+    public async Task<int> ExpirePendingPreviewsAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE isolation.operations
+            SET status = 'Expired',
+                outcome = @outcome,
+                completed_at = now(),
+                last_error = NULL,
+                next_attempt_at = NULL
+            WHERE status = 'PendingApproval'
+              AND expires_at <= now()
+            """;
+        command.Parameters.AddWithValue("outcome", IsolationOperation.PreviewExpiredOutcome);
+        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IsolationOperation?> ClaimNextAsync(

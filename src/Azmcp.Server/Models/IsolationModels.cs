@@ -74,7 +74,31 @@ public sealed record IsolationOperation(
     DateTimeOffset? NextAttemptAt = null,
     string? LastError = null,
     string? LeaseOwner = null,
-    DateTimeOffset? LeaseExpiresAt = null);
+    DateTimeOffset? LeaseExpiresAt = null)
+{
+    public const string PreviewExpiredOutcome = "Preview expired before confirmation.";
+
+    public IsolationOperation ProjectAt(DateTimeOffset now)
+    {
+        var status = IsolationOperationStatus.GetEffectiveStatus(
+            Status,
+            ExpiresAt,
+            now);
+        if (status != IsolationOperationStatus.Expired)
+        {
+            return this;
+        }
+
+        return this with
+        {
+            Status = IsolationOperationStatus.Expired,
+            CompletedAt = CompletedAt ?? ExpiresAt,
+            Outcome = Outcome ?? PreviewExpiredOutcome,
+            ManualRollbackSteps = [],
+            LastError = null
+        };
+    }
+}
 
 public sealed record IsolationOperationSummary(
     Guid OperationId,
@@ -94,24 +118,33 @@ public sealed record IsolationOperationSummary(
     string? Outcome,
     string? LastError)
 {
-    public static IsolationOperationSummary FromOperation(IsolationOperation operation) =>
-        new(
-            operation.OperationId,
-            operation.Target,
-            operation.Hostname,
-            operation.ResourceId,
-            operation.Ticket,
-            operation.Status,
-            IsolationOperationStatus.CanCancel(operation.Status),
-            operation.CreatedAt,
-            operation.ExpiresAt,
-            operation.QueuedAt,
-            operation.StartedAt,
-            operation.VerifyingAt,
-            operation.CompletedAt,
-            operation.AttemptCount,
-            operation.Outcome,
-            operation.LastError);
+    public static IsolationOperationSummary FromOperation(
+        IsolationOperation operation,
+        DateTimeOffset? now = null)
+    {
+        var effectiveNow = now ?? DateTimeOffset.UtcNow;
+        var projected = operation.ProjectAt(effectiveNow);
+        return new(
+            projected.OperationId,
+            projected.Target,
+            projected.Hostname,
+            projected.ResourceId,
+            projected.Ticket,
+            projected.Status,
+            IsolationOperationStatus.CanCancel(
+                projected.Status,
+                projected.ExpiresAt,
+                effectiveNow),
+            projected.CreatedAt,
+            projected.ExpiresAt,
+            projected.QueuedAt,
+            projected.StartedAt,
+            projected.VerifyingAt,
+            projected.CompletedAt,
+            projected.AttemptCount,
+            projected.Outcome,
+            projected.LastError);
+    }
 }
 
 public sealed record IsolateResult(

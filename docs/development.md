@@ -84,11 +84,12 @@ uploads the framework-dependent `azmcp-appservice` artifact.
   atomically move the operation to `Queued` without waiting for Azure;
 - `status`: return the PostgreSQL operation state and worker timestamps without performing a write;
 - `cancel`: atomically transition caller-owned `PendingApproval` or `Queued` operations to
-  `Cancelled`; running and terminal operations are rejected;
+  `Cancelled`; running, expired, and terminal operations are rejected;
 - `query`: return caller-owned operation summaries by exact IP address, hostname, or resource ID,
   with optional status and limit filters.
 
-The App Service BackgroundService claims queued operations from PostgreSQL, reads and patches
+The App Service BackgroundService first expires `PendingApproval` previews whose deadline passed,
+then claims queued operations from PostgreSQL, reads and patches
 through the shared ARM executor, verifies readback, and records `Isolated`, `Failed`, or
 `ManualRequired`.
 

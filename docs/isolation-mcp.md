@@ -111,11 +111,13 @@ As the separate database administrator, apply
 [`002-isolation-worker.sql`](../infra/postgres/002-isolation-worker.sql),
 optional [`003-isolation-notifications.sql`](../infra/postgres/003-isolation-notifications.sql),
 [`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql), and
-[`005-operation-management.sql`](../infra/postgres/005-operation-management.sql), in order.
+[`005-operation-management.sql`](../infra/postgres/005-operation-management.sql), and
+[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql), in order.
 Apply migration 003 when notifications are enabled. Migration 004 is required before deploying
 direct resource ID support, including on existing databases; direct operations store a null
 inventory generation ID. Migration 005 adds the `Cancelled` terminal status and caller-scoped
 lookup indexes. It must be applied before deploying the cancellation and query actions.
+Migration 006 adds the `Expired` terminal status and an index for background preview cleanup.
 Then create the control App Service Entra principal as a non-administrator service identity and
 apply the minimum grants shown in the migrations.
 
@@ -266,6 +268,7 @@ The result exposes:
 - `Queued`
 - `Running`
 - `Verifying`
+- `Expired`
 - `Cancelled`
 - `Isolated`
 - `Failed`
@@ -275,9 +278,9 @@ Querying status performs no Azure or queue write.
 
 ### Cancel
 
-Only `PendingApproval` and `Queued` operations can be cancelled. `Running` and `Verifying` cannot be
-cancelled safely because the worker may already have written to ARM. Terminal operations, including
-`Isolated`, cannot be cancelled.
+Only unexpired `PendingApproval` and `Queued` operations can be cancelled. `Running` and `Verifying`
+cannot be cancelled safely because the worker may already have written to ARM. Terminal operations,
+including `Expired` and `Isolated`, cannot be cancelled.
 
 ```json
 {
@@ -320,8 +323,15 @@ ID used for an operation. Results are limited to operations created by the authe
 ## PostgreSQL Worker
 
 The App Service hosts a `BackgroundService` that polls PostgreSQL. It does not use Service Bus or
-Azure Queue Storage. A worker claims a ready operation with `FOR UPDATE SKIP LOCKED`, writes a
-lease owner and expiry, and increments `attempt_count` in the same transaction.
+Azure Queue Storage. Before each claim cycle, the worker atomically moves `PendingApproval`
+operations whose `expires_at` is in the past to `Expired`. It then claims a ready operation with
+`FOR UPDATE SKIP LOCKED`, writes a lease owner and expiry, and increments `attempt_count` in the
+same transaction.
+
+An expired preview is a terminal audit record, cannot be confirmed or cancelled, and does not create
+an isolation notification. Between the wall-clock expiry and the next worker poll, `status` and
+`query` project the operation as `Expired` and `cancellable=false` even if its stored status has
+not yet been updated.
 
 The claim query serializes operations for the same `resource_id`, and a partial unique index
 prevents more than one active `Running` or `Verifying` lease for that resource. A crashed worker

@@ -18,6 +18,30 @@ public sealed class IsolationWorker(
             _workerId);
         while (!stoppingToken.IsCancellationRequested)
         {
+            try
+            {
+                var expiredCount = await repository.ExpirePendingPreviewsAsync(stoppingToken);
+                if (expiredCount > 0)
+                {
+                    logger.LogInformation(
+                        "Expired isolation previews completed. Count={Count}",
+                        expiredCount);
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(
+                    exception,
+                    "PostgreSQL isolation worker could not expire pending previews. ExceptionType={ExceptionType}",
+                    exception.GetType().Name);
+                await DelayAsync(stoppingToken);
+                continue;
+            }
+
             IsolationOperation? operation;
             try
             {

@@ -128,6 +128,8 @@ sequenceDiagram
     participant ARM as ARM
 
     loop 后台轮询
+        Worker->>PG: PendingApproval + expires_at <= now() -> Expired
+        PG-->>Worker: 回收数量
         Worker->>PG: ClaimNext(FOR UPDATE SKIP LOCKED)
         PG->>PG: 资源级锁、租约、attempt_count + 1
         PG-->>Worker: Running operation
@@ -253,7 +255,7 @@ sequenceDiagram
 stateDiagram-v2
     [*] --> PendingApproval: preview 持久化
     PendingApproval --> Queued: confirm 批准
-    PendingApproval --> Failed: 预览过期
+    PendingApproval --> Expired: Worker 预览过期清理
     PendingApproval --> Cancelled: cancel
     Queued --> Cancelled: cancel
     Queued --> Running: Worker 取得租约
@@ -266,6 +268,7 @@ stateDiagram-v2
     Verifying --> Queued: 明确瞬时失败且基线未变
     Verifying --> Failed: 明确永久失败
     Verifying --> ManualRequired: 并发冲突或结果未知
+    Expired --> [*]
     Cancelled --> [*]
     Isolated --> [*]
     Failed --> [*]

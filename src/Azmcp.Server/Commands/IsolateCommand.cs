@@ -326,11 +326,11 @@ public sealed class IsolateCommand(
             the confirmation text, the server returns ApprovalRequired for elicitation or explicit
             confirmation fallback. A confirmed operation is queued in PostgreSQL and processed
             asynchronously by the App Service worker. Use action=status with the original operation ID
-            to observe PendingApproval, Queued, Running, Verifying, Cancelled, Isolated, Failed, or
-            ManualRequired. action=cancel rejects operations that have started or completed and
-            atomically cancels only PendingApproval or Queued operations. action=query searches the
-            caller's own operations by IP address, hostname, or exact resource ID and returns a flat
-            operations array suitable for table display.
+            to observe PendingApproval, Queued, Running, Verifying, Expired, Cancelled, Isolated,
+            Failed, or ManualRequired. action=cancel rejects expired, started, or completed operations
+            and atomically cancels only unexpired PendingApproval or Queued operations. action=query
+            searches the caller's own operations by IP address, hostname, or exact resource ID and
+            returns a flat operations array suitable for table display.
             The worker rechecks the ARM baseline before setting only properties.publicNetworkAccess
             to Disabled, then verifies it with ARM readback. It never executes rollback.
             """,
@@ -429,7 +429,7 @@ public sealed class IsolateCommand(
                     "operationId": {
                       "type": "string",
                       "format": "uuid",
-                      "description": "Operation ID returned by preview. Only PendingApproval or Queued operations can be cancelled."
+                      "description": "Operation ID returned by preview. Only unexpired PendingApproval or Queued operations can be cancelled."
                     },
                     "reason": {
                       "type": "string",
@@ -453,7 +453,7 @@ public sealed class IsolateCommand(
                     "operationStatus": {
                       "type": "string",
                       "description": "Optional exact operation status filter.",
-                      "enum": ["PendingApproval", "Queued", "Running", "Verifying", "Cancelled", "Isolated", "Failed", "ManualRequired"]
+                      "enum": ["PendingApproval", "Queued", "Running", "Verifying", "Expired", "Cancelled", "Isolated", "Failed", "ManualRequired"]
                     },
                     "limit": {
                       "type": "integer",

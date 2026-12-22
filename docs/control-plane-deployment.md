@@ -116,7 +116,8 @@ receive assignments for the application roles.
 
 Apply the PostgreSQL migrations in numeric order, including
 [`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql) and
-[`005-operation-management.sql`](../infra/postgres/005-operation-management.sql). A database
+[`005-operation-management.sql`](../infra/postgres/005-operation-management.sql) and
+[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql). A database
 administrator must then create the App Service managed-identity principal and apply the minimum
 grants. Follow [Configure the App Service PostgreSQL principal](postgres-control-principal.md) for
 the exact principal name, object ID, SQL, and verification commands. Use the generated Web App name
@@ -446,11 +447,13 @@ Look for:
 
 ```text
 PostgreSQL isolation worker started. WorkerId=...
+Expired isolation previews completed. Count=...
 ```
 
-Recurring messages such as `could not claim an operation` indicate a database or permission
-problem. Stop the stream with `Ctrl+C`. Application Insights or Log Analytics is preferred for
-long-term retention.
+The expiration message appears only when one or more previews were cleaned up in that poll.
+Recurring messages such as `could not expire pending previews` or `could not claim an operation`
+indicate a database or permission problem. Stop the stream with `Ctrl+C`. Application Insights or
+Log Analytics is preferred for long-term retention.
 
 Disable temporary filesystem logging after verification:
 
@@ -549,8 +552,9 @@ ORDER BY created_at DESC
 LIMIT 10;
 ```
 
-A valid preview has status `PendingApproval`. The worker should not run any ARM PATCH until the
-operation is explicitly confirmed and moved to `Queued`.
+A valid unexpired preview has status `PendingApproval`. Once `expires_at` passes, the worker moves
+it to `Expired` without a notification. It should not run any ARM PATCH until the operation is
+explicitly confirmed and moved to `Queued`.
 
 ### Approved lab worker execution test
 

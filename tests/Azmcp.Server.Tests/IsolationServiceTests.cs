@@ -303,6 +303,50 @@ public sealed class IsolationServiceTests
     }
 
     [Fact]
+    public async Task StatusProjectsExpiredPendingApprovalWithoutWaitingForWorker()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+        };
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var result = await service.ExecuteAsync(
+            Status(operation),
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(IsolationOperationStatus.Expired, result.Status);
+        Assert.NotNull(result.CompletedAt);
+        Assert.Empty(result.ManualRollbackSteps);
+    }
+
+    [Fact]
+    public async Task ExpiredPendingOperationCannotBeCancelled()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+        };
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Cancel(operation),
+                Actor,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(409, error.Status);
+        Assert.Contains(IsolationOperationStatus.Expired, error.Message, StringComparison.Ordinal);
+        await repository.DidNotReceiveWithAnyArgs()
+            .CancelAsync(Guid.Empty, null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
     public async Task ConfirmRejectsTargetThatBecameProtectedAfterPreview()
     {
         var (service, repository, _) = CreateService([FirstResourceId.ToUpperInvariant()]);
@@ -565,6 +609,33 @@ public sealed class IsolationServiceTests
     }
 
     [Fact]
+    public async Task QueryMarksExpiredPreviewAndMakesItNonCancellable()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+        };
+        repository.QueryOperationsAsync(
+                Actor,
+                FirstResourceId,
+                null,
+                20,
+                Arg.Any<CancellationToken>())
+            .Returns([operation]);
+
+        var result = await service.ExecuteAsync(
+            Query(FirstResourceId),
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        var summary = Assert.Single(result.Operations!);
+        Assert.Equal(IsolationOperationStatus.Expired, summary.Status);
+        Assert.False(summary.Cancellable);
+        Assert.NotNull(summary.CompletedAt);
+    }
+
+    [Fact]
     public async Task ConcurrentConfirmReturnsWinnerQueuedOperation()
     {
         var (service, repository, _) = CreateService();
@@ -615,7 +686,7 @@ public sealed class IsolationServiceTests
     }
 
     [Fact]
-    public async Task ExpiredPreviewIsMarkedFailedInsteadOfQueued()
+    public async Task ExpiredPreviewIsMarkedExpiredInsteadOfQueued()
     {
         var (service, repository, _) = CreateService();
         var operation = Operation() with

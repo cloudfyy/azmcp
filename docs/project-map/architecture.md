@@ -175,6 +175,7 @@ erDiagram
         text status
         integer attempt_count
         text lease_owner
+        timestamptz expires_at
     }
 
     ISOLATION_NOTIFICATIONS {

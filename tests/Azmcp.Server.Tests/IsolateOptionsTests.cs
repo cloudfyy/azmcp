@@ -136,6 +136,16 @@ public sealed class IsolateOptionsTests
     public void InvalidPhaseOrInputIsRejected(string json) =>
         Assert.Throws<ToolInputException>(() => Parse(json));
 
+    [Fact]
+    public void QueryAcceptsExpiredStatus()
+    {
+        var options = Parse("""
+            {"action":"query","target":"app.example.cn","operationStatus":"Expired"}
+            """);
+
+        Assert.Equal(IsolationOperationStatus.Expired, options.OperationStatus);
+    }
+
     private static IsolateOptions Parse(string json)
     {
         using var document = JsonDocument.Parse(json);
