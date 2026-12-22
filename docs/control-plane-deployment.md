@@ -486,13 +486,12 @@ application deployment identity from silently creating a broad management group 
 Deploy the role definition and role assignment as two separate governance operations using the
 [organization RBAC guide](organization-rbac.md). The role contains only
 `Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`. Its definition can be created once at
-the Tenant Root or organization management group, while the assignment must target a dedicated
-workload management group beneath the platform/control-plane hierarchy.
+the approved production management group or the test subscription. Assign it separately at the
+same scope. The production management group must not be Tenant Root.
 
-Do not assign the role at Tenant Root and do not place the control App Service, PostgreSQL, or
-Automation Account beneath the assignment scope. The control App Service remains in
-`Isolation__ProtectedResourceIds` and is rejected by the application even if a future Azure policy
-mistake broadens inherited access.
+These assignments include the control plane. The worker identity can therefore write any App
+Service or Function App in scope, including the control App Service; configure it in
+`Isolation__ProtectedResourceIds` as an application guard, not an Azure RBAC denial.
 
 ## MCP preview smoke test
 

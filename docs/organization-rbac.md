@@ -1,187 +1,180 @@
-# Organization isolation RBAC
+# Isolation RBAC
 
-Keep Azure authorization separate from the MCP control-plane deployment. The templates below
-create the same two resources through independent operations:
+Keep Azure authorization separate from the MCP control-plane deployment. The role definition
+grants no access by itself; a separate role assignment grants access to the isolation identity.
 
-1. an organization-wide custom role definition; then
-2. a role assignment at an approved workload management group.
+| Environment | Definition and assignment scope | Default role name |
+| --- | --- | --- |
+| Production | Approved management group containing both control-plane and managed subscriptions | `Azmcp App Service Isolation Operator` |
+| Test | Subscription containing both control-plane and managed resource groups | `Azmcp App Service Isolation Operator (Test)` |
 
-The role definition grants no access. Access begins only after the separate assignment deployment.
-The assignment template refuses deployment at Tenant Root and refuses a scope that differs from
-the value passed to the deployment command.
+Role names must be unique within an Entra tenant. The test suffix permits both roles to coexist;
+choose another unique name when deploying additional copies. The names describe the resource type
+so future isolation roles can follow the same naming pattern. If the test subscription is also
+under the production management group, it can inherit the production assignment in addition to
+any test assignment; the subscription-level role does not narrow inherited access.
 
-## Initialize deployment variables
+Both roles contain only `Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`, with no data
+actions. The assignment covers **all** App Services and Function Apps below its scope, including the
+control plane. Azure RBAC does not limit the write permission to `publicNetworkAccess`, and the
+application's protected-resource configuration is not an RBAC denial. Use a dedicated isolation
+worker identity, protect the control App Service in `Isolation__ProtectedResourceIds`, and apply
+the additional controls below. The management-group assignment template rejects Tenant Root.
 
-Initialize these values in PowerShell before deployment. Do not place the values in source control:
+Use the Microsoft Entra **object ID** of the dedicated worker managed identity or service principal,
+not its client ID or the MCP caller's identity. Run definition and assignment deployments as
+separate governance operations. The deployment identity needs
+`Microsoft.Authorization/roleDefinitions/write` for the definition and
+`Microsoft.Authorization/roleAssignments/write` for the assignment at the applicable scope.
+
+## Production: management group
+
+Initialize the variables and verify the management group before proceeding:
 
 ```powershell
-$Cloud = 'AzureChinaCloud'
-$RoleDefinitionManagementGroupId = '<organization-or-tenant-root-management-group-id>'
-$WorkloadsManagementGroupId = '<approved-workloads-management-group-id>'
-$IsolationWorkerPrincipalId = '<dedicated-isolation-identity-entra-object-id>'
+az cloud set --name AzureChinaCloud
+$ManagementGroupId = '<approved-management-group-id>'
+$IsolationWorkerPrincipalId = '<dedicated-worker-entra-object-id>'
 $DeploymentLocation = 'chinanorth3'
-$RoleDefinitionDeploymentName = 'azmcp-isolation-role-definition'
-$RoleAssignmentDeploymentName = 'azmcp-isolation-role-assignment'
+$DefinitionName = 'azmcp-app-service-isolation-role-definition'
+$AssignmentName = 'azmcp-app-service-isolation-role-assignment'
 
-$RoleDefinitionTemplate = '.\infra\authorization\role-definition\main.bicep'
-$RoleDefinitionParameters = '.\infra\authorization\role-definition\main.bicepparam'
-$RoleAssignmentTemplate = '.\infra\authorization\role-assignment\main.bicep'
-$RoleAssignmentParameters = '.\infra\authorization\role-assignment\main.bicepparam'
+az account management-group show --name $ManagementGroupId --output json
 ```
 
-Use a **Microsoft Entra object ID** for the isolation identity, not an application/client ID. The
-preferred principal is a dedicated User-Assigned Managed Identity owned by an isolated worker
-service. Do not use the MCP caller's identity or the MCP API service principal for a management-group
-assignment.
-
-Before continuing, verify:
-
-```powershell
-az cloud set --name $Cloud
-
-az account management-group show `
-  --name $RoleDefinitionManagementGroupId `
-  --query '{id:id,name:name,displayName:displayName}' `
-  --output json
-
-az account management-group show `
-  --name $WorkloadsManagementGroupId `
-  --query '{id:id,name:name,displayName:displayName}' `
-  --output json
-```
-
-The workload management group must be beneath the role definition management group. Put the control
-App Service, Automation Account, and PostgreSQL server under a separate platform hierarchy so they
-do not inherit the workload role.
-
-## 1. Define the custom role
-
-The role contains only:
-
-```text
-Microsoft.Web/sites/read
-Microsoft.Web/sites/write
-```
-
-Review first:
+Review and deploy the definition:
 
 ```powershell
 az deployment mg what-if `
-  --management-group-id $RoleDefinitionManagementGroupId `
-  --location $DeploymentLocation `
-  --name $RoleDefinitionDeploymentName `
-  --template-file $RoleDefinitionTemplate `
-  --parameters $RoleDefinitionParameters
-```
+  --management-group-id $ManagementGroupId --location $DeploymentLocation `
+  --name $DefinitionName `
+  --template-file .\infra\authorization\role-definition\main.bicep `
+  --parameters .\infra\authorization\role-definition\main.bicepparam
 
-Deploy the definition:
-
-```powershell
 az deployment mg create `
-  --management-group-id $RoleDefinitionManagementGroupId `
-  --location $DeploymentLocation `
-  --name $RoleDefinitionDeploymentName `
-  --template-file $RoleDefinitionTemplate `
-  --parameters $RoleDefinitionParameters
+  --management-group-id $ManagementGroupId --location $DeploymentLocation `
+  --name $DefinitionName `
+  --template-file .\infra\authorization\role-definition\main.bicep `
+  --parameters .\infra\authorization\role-definition\main.bicepparam
 
 $RoleDefinitionId = az deployment mg show `
-  --management-group-id $RoleDefinitionManagementGroupId `
-  --name $RoleDefinitionDeploymentName `
-  --query 'properties.outputs.roleDefinitionId.value' `
-  --output tsv
-
-$RoleDefinitionId
+  --management-group-id $ManagementGroupId --name $DefinitionName `
+  --query 'properties.outputs.roleDefinitionId.value' --output tsv
 ```
 
-This operation requires `Microsoft.Authorization/roleDefinitions/write` at the definition scope.
-The definition's `assignableScopes` is the selected organization management group and its
-descendants. It still grants no principal any permission.
+The production definition retains its existing deterministic role ID; changing the display name
+updates that role rather than intentionally creating another one at the same management group.
+If the definition was previously deployed at a different scope, inventory existing definitions
+and assignments before migration: changing the scope changes the generated ID and does not remove
+old permissions.
 
-## 2. Assign the role to an approved workload management group
-
-Run this separately through a governance pipeline that has `Microsoft.Authorization/roleAssignments/write`
-at the workload management group. Keep this privilege out of the normal application-deployment
-pipeline.
+Review and deploy the separate assignment:
 
 ```powershell
-$env:AZMCP_WORKLOADS_MANAGEMENT_GROUP_ID = $WorkloadsManagementGroupId
+$env:AZMCP_WORKLOADS_MANAGEMENT_GROUP_ID = $ManagementGroupId
 $env:AZMCP_ISOLATION_ROLE_DEFINITION_ID = $RoleDefinitionId
 $env:AZMCP_ISOLATION_PRINCIPAL_ID = $IsolationWorkerPrincipalId
-```
 
-Review first:
-
-```powershell
 az deployment mg what-if `
-  --management-group-id $WorkloadsManagementGroupId `
-  --location $DeploymentLocation `
-  --name $RoleAssignmentDeploymentName `
-  --template-file $RoleAssignmentTemplate `
-  --parameters $RoleAssignmentParameters
-```
+  --management-group-id $ManagementGroupId --location $DeploymentLocation `
+  --name $AssignmentName `
+  --template-file .\infra\authorization\role-assignment\main.bicep `
+  --parameters .\infra\authorization\role-assignment\main.bicepparam
 
-Deploy only after the what-if shows one `Microsoft.Authorization/roleAssignments` create at the
-intended workload management group:
-
-```powershell
 az deployment mg create `
-  --management-group-id $WorkloadsManagementGroupId `
-  --location $DeploymentLocation `
-  --name $RoleAssignmentDeploymentName `
-  --template-file $RoleAssignmentTemplate `
-  --parameters $RoleAssignmentParameters
+  --management-group-id $ManagementGroupId --location $DeploymentLocation `
+  --name $AssignmentName `
+  --template-file .\infra\authorization\role-assignment\main.bicep `
+  --parameters .\infra\authorization\role-assignment\main.bicepparam
 ```
 
-The template stops if:
+The assignment template rejects a management-group mismatch and Tenant Root. Before creation,
+verify the what-if shows an assignment only at the approved management group.
 
-- the CLI deployment scope differs from
-  `AZMCP_WORKLOADS_MANAGEMENT_GROUP_ID`; or
-- the target is Tenant Root.
+## Test: subscription
 
-## Verify
-
-Verify the role definition:
+Initialize the variables and verify the subscription before proceeding:
 
 ```powershell
-$RoleDefinitionScope = "/providers/Microsoft.Management/managementGroups/$RoleDefinitionManagementGroupId"
+az cloud set --name AzureChinaCloud
+$TestSubscriptionId = '<test-subscription-id>'
+$IsolationWorkerPrincipalId = '<dedicated-worker-entra-object-id>'
+$DeploymentLocation = 'chinanorth3'
+$DefinitionName = 'azmcp-app-service-isolation-test-role-definition'
+$AssignmentName = 'azmcp-app-service-isolation-test-role-assignment'
 
-az role definition list `
-  --scope $RoleDefinitionScope `
-  --custom-role-only true `
-  --query "[?roleName=='Azmcp App Service Isolator'].{roleName:roleName,definitionId:name,assignableScopes:assignableScopes,actions:permissions[0].actions}" `
+az account show --subscription $TestSubscriptionId --output json
+```
+
+Review and deploy the subscription-scoped definition:
+
+```powershell
+az deployment sub what-if `
+  --subscription $TestSubscriptionId --location $DeploymentLocation `
+  --name $DefinitionName `
+  --template-file .\infra\authorization\role-definition\subscription.bicep
+
+az deployment sub create `
+  --subscription $TestSubscriptionId --location $DeploymentLocation `
+  --name $DefinitionName `
+  --template-file .\infra\authorization\role-definition\subscription.bicep
+
+$RoleDefinitionId = az deployment sub show `
+  --subscription $TestSubscriptionId --name $DefinitionName `
+  --query 'properties.outputs.roleDefinitionId.value' --output tsv
+```
+
+Review and deploy the separate assignment:
+
+```powershell
+$env:AZMCP_TEST_SUBSCRIPTION_ID = $TestSubscriptionId
+$env:AZMCP_ISOLATION_ROLE_DEFINITION_ID = $RoleDefinitionId
+$env:AZMCP_ISOLATION_PRINCIPAL_ID = $IsolationWorkerPrincipalId
+
+az deployment sub what-if `
+  --subscription $TestSubscriptionId --location $DeploymentLocation `
+  --name $AssignmentName `
+  --template-file .\infra\authorization\role-assignment\subscription.bicep `
+  --parameters .\infra\authorization\role-assignment\subscription.bicepparam
+
+az deployment sub create `
+  --subscription $TestSubscriptionId --location $DeploymentLocation `
+  --name $AssignmentName `
+  --template-file .\infra\authorization\role-assignment\subscription.bicep `
+  --parameters .\infra\authorization\role-assignment\subscription.bicepparam
+```
+
+The assignment template rejects a subscription mismatch. Before creation, verify the what-if shows
+an assignment only at the approved test subscription.
+
+## Verify and govern
+
+For either environment, set `$Scope` to the actual assignment scope and inspect the definition and
+assignment:
+
+```powershell
+# Production: $Scope = "/providers/Microsoft.Management/managementGroups/$ManagementGroupId"
+# Test:       $Scope = "/subscriptions/$TestSubscriptionId"
+$RoleDefinitionGuid = ($RoleDefinitionId -split '/')[-1]
+az role definition list --scope $Scope --name $RoleDefinitionGuid `
+  --query "[].{roleName:roleName,id:id,assignableScopes:assignableScopes,permissions:permissions}" `
   --output json
-```
-
-Verify the assignment:
-
-```powershell
-$WorkloadsManagementGroupScope = "/providers/Microsoft.Management/managementGroups/$WorkloadsManagementGroupId"
-
-az role assignment list `
-  --scope $WorkloadsManagementGroupScope `
-  --assignee-object-id $IsolationWorkerPrincipalId `
+az role assignment list --scope $Scope --assignee-object-id $IsolationWorkerPrincipalId `
   --fill-principal-name false `
-  --query "[?roleDefinitionId=='$RoleDefinitionId'].{role:roleDefinitionName,scope:scope,principalId:principalId,principalType:principalType}" `
+  --query "[?ends_with(roleDefinitionId, '$RoleDefinitionGuid')].{role:roleDefinitionName,scope:scope,principalId:principalId}" `
   --output json
 ```
 
-After the identity refreshes its token, rerun the preview-only MCP smoke test. Do not use `confirm`
-until the target, ticket, plan digest, and change window are separately approved.
+Inspect existing inherited and direct assignments separately, especially when migrating from an
+older definition or assignment scope. These templates do not delete old definitions or assignments.
+After token refresh, run the preview-only MCP smoke test; do not confirm isolation without the
+separate target, ticket, plan digest, and change-window approvals.
 
-## Governance requirements
+- Use separate privileged pipelines for role definitions and assignments.
+- Require approval and review Activity Logs for assignment changes and
+  `Microsoft.Web/sites/write` by the worker identity.
+- Restrict the application to approved subscriptions and protected resource IDs.
+- Preserve preview, ETag baseline, explicit confirmation, audit, and ARM readback.
+- Review assignments periodically and test revocation.
 
-Azure RBAC cannot authorize only `properties.publicNetworkAccess`. The write permission technically
-permits other site property updates, so maintain these controls:
-
-- keep Platform and Workloads in separate management-group branches;
-- use a dedicated Worker UAMI, not the MCP frontend identity;
-- keep role definition and role assignment in separate privileged pipelines;
-- require approval and an Activity Log review for role-assignment changes;
-- alert on `Microsoft.Web/sites/write` by the isolation principal;
-- restrict the application to approved subscriptions and protected resource IDs;
-- preserve preview, ETag baseline, explicit confirmation, PostgreSQL audit, and ARM readback;
-- review inherited assignments periodically and test revocation.
-
-Creating or moving management groups and subscriptions is intentionally outside these templates.
-That topology change must be designed and deployed separately because moving a subscription can
-change inherited policy and RBAC immediately.
+Creating or moving management groups and subscriptions is outside these templates.

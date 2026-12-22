@@ -58,17 +58,17 @@ Use separate principals:
 | --- | --- |
 | Inventory Automation identity | Azure subscription Reader; PostgreSQL inventory write role. |
 | MCP App Service control identity | PostgreSQL inventory read and operation audit write; no organization isolation role assignment. |
-| Dedicated isolation worker identity | `Microsoft.Web/sites/read` and `write` inherited only from the approved workload management group. |
+| Dedicated isolation worker identity | `Microsoft.Web/sites/read` and `write` inherited from the approved production management group or test subscription. |
 | Calling user or application | Entra MCP scopes/roles and incident-change authorization. |
 | Separate database administrator | Creates the control principal, schema, and grants; is never the control identity. |
 
-Keep the platform/control-plane management group outside the workload assignment scope. Because
-Azure RBAC cannot authorize only one property within a resource, `Microsoft.Web/sites/write` can
-technically modify other site properties even though application code sends only
-`properties.publicNetworkAccess`. Use a dedicated isolation worker identity, a separate high-privilege
-deployment pipeline, protected-resource configuration, and the
+The assignment scope also contains the control plane. Azure RBAC cannot authorize only one property
+within a resource, so `Microsoft.Web/sites/write` can technically modify other site properties,
+including on the control App Service. Use a dedicated isolation worker identity, a separate
+high-privilege deployment pipeline, protected-resource configuration, and the
 [organization RBAC deployment](organization-rbac.md). The service rejects configured protected
-resources and restricts the PATCH body to `publicNetworkAccess`.
+resources and restricts the PATCH body to `publicNetworkAccess`; these application guards are not
+Azure RBAC denials.
 
 ## Entra permissions
 

@@ -264,17 +264,16 @@ IP/hostname preview rejects stale or ambiguous inventory evidence.
 ## 7. Grant organization-governed target access
 
 The target deployment does not grant access to itself, and the control-plane deployment no longer
-contains an RBAC module. After the targets, management groups, and inventory are reviewed, follow
+contains an RBAC module. After the targets, deployment scopes, and inventory are reviewed, follow
 the [organization RBAC guide](organization-rbac.md) to:
 
-1. define the custom role once at the organization/tenant root management group;
-2. assign it separately at the approved workload management group; and
+1. define the custom role at the approved production management group or test subscription;
+2. assign it separately at that same scope; and
 3. assign it only to the dedicated isolation worker managed identity.
 
 The custom role contains only `Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`. Do not use
-Website Contributor, Contributor, or Owner as a convenience shortcut. If the organization has not
-yet created a workload management group beneath the platform/control-plane hierarchy, stop and
-create/review that hierarchy separately before creating a role assignment.
+Website Contributor, Contributor, or Owner as a convenience shortcut. The assignment also covers
+the control plane; review the associated risks and protected-resource configuration first.
 
 Verify with the commands in [organization-rbac.md](organization-rbac.md). A successful role
 definition deployment creates no access by itself; access begins only when the separate role
