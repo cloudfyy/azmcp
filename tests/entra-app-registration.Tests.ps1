@@ -19,7 +19,9 @@ foreach ($value in @(
         'Mcp.Tools.Isolate.All',
         'AZMCP_ENTRA_SERVER_CLIENT_ID',
         'microsoftGraphResourceId',
-        '--body'
+        '--body',
+        'aebc6443-996d-45c2-90f0-388ff96faa56',
+        'preAuthorizedApplications'
     )) {
     if (-not $source.Contains($value, [StringComparison]::Ordinal)) {
         throw "The Entra server script is missing '$value'."

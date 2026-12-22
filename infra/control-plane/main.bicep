@@ -140,9 +140,6 @@ param isolationEnabled bool = true
 @description('Run the PostgreSQL isolation worker inside App Service.')
 param isolationWorkerEnabled bool = true
 
-@description('Exact Web App names in this resource group that the control identity may read and patch.')
-param isolationTargetAppNames array = []
-
 @description('Additional exact control-plane resource IDs that the isolate operation must reject.')
 param additionalProtectedResourceIds array = []
 
@@ -246,16 +243,6 @@ module controlApp './modules/control-app-service.bicep' = {
   }
 }
 
-module isolationRbac './modules/isolation-rbac.bicep' = if (length(isolationTargetAppNames) > 0) {
-  name: 'azmcp-isolation-rbac'
-  scope: controlPlaneGroup
-  params: {
-    controlAppName: controlApp.outputs.webAppName
-    controlAppPrincipalId: controlApp.outputs.webAppPrincipalId
-    isolationTargetAppNames: isolationTargetAppNames
-  }
-}
-
 module inventoryScanner './modules/automation-scanner.bicep' = {
   name: 'azmcp-inventory-scanner'
   scope: controlPlaneGroup
@@ -303,14 +290,6 @@ output postgresDatabaseResourceId string = postgresql.outputs.databaseResourceId
 output postgresDatabaseName string = postgresql.outputs.databaseName
 output postgresPrincipalName string = controlApp.outputs.postgresPrincipalName
 output automationAccountResourceId string = inventoryScanner.outputs.accountResourceId
-output isolationTargetResourceIds array = [
-  for targetAppName in isolationTargetAppNames: resourceId(
-    subscription().subscriptionId,
-    resourceGroupName,
-    'Microsoft.Web/sites',
-    targetAppName
-  )
-]
 output scannerRunbookName string = scannerRunbookName
 output scannerIdentityPrincipalId string = inventoryScanner.outputs.identityPrincipalId
 output scannerScheduleName string = inventoryScanner.outputs.scheduleName

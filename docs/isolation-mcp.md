@@ -57,15 +57,18 @@ Use separate principals:
 | Principal | Required access |
 | --- | --- |
 | Inventory Automation identity | Azure subscription Reader; PostgreSQL inventory write role. |
-| App Service control identity | Read/patch only the designated test App Service; PostgreSQL inventory read and operation audit write. |
+| MCP App Service control identity | PostgreSQL inventory read and operation audit write; no organization isolation role assignment. |
+| Dedicated isolation worker identity | `Microsoft.Web/sites/read` and `write` inherited only from the approved workload management group. |
 | Calling user or application | Entra MCP scopes/roles and incident-change authorization. |
 | Separate database administrator | Creates the control principal, schema, and grants; is never the control identity. |
 
-The control identity must not receive access to the protected control App Service itself. Because
-Azure RBAC cannot authorize only one property within a resource, grant `Microsoft.Web/sites/write`
-only on deployment-approved test applications and keep the protected control-plane IDs in
-`Isolation__ProtectedResourceIds__N`. The service rejects protected resources and application code
-restricts each PATCH body to `publicNetworkAccess`.
+Keep the platform/control-plane management group outside the workload assignment scope. Because
+Azure RBAC cannot authorize only one property within a resource, `Microsoft.Web/sites/write` can
+technically modify other site properties even though application code sends only
+`properties.publicNetworkAccess`. Use a dedicated isolation worker identity, a separate high-privilege
+deployment pipeline, protected-resource configuration, and the
+[organization RBAC deployment](organization-rbac.md). The service rejects configured protected
+resources and restricts the PATCH body to `publicNetworkAccess`.
 
 ## Entra permissions
 
@@ -385,8 +388,9 @@ Offline tests cover:
 - Azure China ARM token scope and ETag transmission;
 - HTTP MCP discovery and tool routing.
 
-Live App Service deployment, RBAC grants, and PostgreSQL migration execution are intentionally
-not performed by this implementation.
+Application code does not create RBAC definitions or assignments. Deploy authorization only through
+the separately governed [organization RBAC templates](organization-rbac.md), and execute database
+migrations through the database administration workflow.
 
 ## Logging
 

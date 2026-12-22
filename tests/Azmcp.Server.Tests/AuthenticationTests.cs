@@ -30,6 +30,24 @@ public sealed class AuthenticationTests()
         Assert.Equal(authority, AzureCloudSettings.Load(configuration).AuthorityHost.AbsoluteUri);
     }
 
+    [Theory]
+    [InlineData("AzureChina", "https://login.partner.microsoftonline.cn", "/oauth21/2026-08")]
+    [InlineData("AzurePublic", "https://login.microsoftonline.com", "/v2.0")]
+    public void TokenIssuerAndAuthorizationServerFollowCloudProfile(string cloud, string host, string profile)
+    {
+        var configuration = Configuration(new()
+        {
+            ["Entra:TenantId"] = Tenant,
+            ["Entra:ClientId"] = Client,
+            ["Mcp:Resource"] = "https://example.com/mcp",
+            ["AzureAuth:Cloud"] = cloud
+        });
+        var entra = EntraSettings.Load(configuration, AzureCloudSettings.Load(configuration));
+
+        Assert.Equal($"{host}/{Tenant}/v2.0", entra.Authority);
+        Assert.Equal($"{host}/{Tenant}{profile}", entra.AuthorizationServer);
+    }
+
     [Fact]
     public void DefaultCloudUsesChinaGraphEndpoints()
     {

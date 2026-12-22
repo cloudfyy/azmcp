@@ -29,7 +29,6 @@ param postgresClientFirewallEndAddress = readEnvironmentVariable('AZMCP_POSTGRES
 
 param isolationEnabled = true
 param isolationWorkerEnabled = true
-param isolationTargetAppNames = []
 param additionalProtectedResourceIds = []
 
 param notificationEnabled = false

@@ -147,16 +147,21 @@ public sealed class HttpProtocolTests()
     [Fact]
     public async Task ChinaHttpUsesChinaIssuerAndAdvertisesIt()
     {
-        var chinaIssuer = $"https://login.chinacloudapi.cn/{AuthenticationTests.Tenant}/v2.0";
+        var chinaIssuer = $"https://login.partner.microsoftonline.cn/{AuthenticationTests.Tenant}/v2.0";
+        var legacyChinaIssuer = $"https://login.chinacloudapi.cn/{AuthenticationTests.Tenant}/v2.0";
+        var chinaAuthorizationServer =
+            $"https://login.partner.microsoftonline.cn/{AuthenticationTests.Tenant}/oauth21/2026-08";
         await using var app = await StartAsync(cloud: "AzureChina");
         using var client = app.GetTestClient();
         using var metadata = await client.GetAsync(
             "/.well-known/oauth-protected-resource/mcp", TestContext.Current.CancellationToken);
         using var json = JsonDocument.Parse(await metadata.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
-        Assert.Equal(chinaIssuer, json.RootElement.GetProperty("authorization_servers")[0].GetString());
+        Assert.Equal(chinaAuthorizationServer, json.RootElement.GetProperty("authorization_servers")[0].GetString());
 
         using var accepted = await client.SendAsync(Request(Token(issuer: chinaIssuer)), TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        using var legacyAccepted = await client.SendAsync(Request(Token(issuer: legacyChinaIssuer)), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, legacyAccepted.StatusCode);
         using var rejected = await client.SendAsync(Request(Token()), TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
     }
@@ -480,7 +485,7 @@ public sealed class HttpProtocolTests()
         builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, jwt =>
         {
             var issuer = cloud == "AzureChina"
-                ? $"https://login.chinacloudapi.cn/{AuthenticationTests.Tenant}/v2.0"
+                ? $"https://login.partner.microsoftonline.cn/{AuthenticationTests.Tenant}/v2.0"
                 : Issuer;
             var metadata = new OpenIdConnectConfiguration { Issuer = issuer };
             metadata.SigningKeys.Add(SigningKey);

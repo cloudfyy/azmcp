@@ -17,29 +17,91 @@ an authenticated HTTP endpoint hosted by the Windows App Service.
 No local executable is launched by VS Code in this mode.
 The client does not need to download the server DLL or EXE.
 
+## Authorize the Copilot client
+
+Microsoft Entra doesn't support dynamic MCP client registration. Use the pre-registered Visual
+Studio Code/Copilot client ID:
+
+```text
+aebc6443-996d-45c2-90f0-388ff96faa56
+```
+
+Create or reconcile the MCP Server app registration before adding the MCP server:
+
+```powershell
+az cloud set --name AzureChinaCloud
+az login --tenant '<tenant-id>'
+
+& .\scripts\Configure-McpEntraServerApp.ps1 `
+  -ApplicationId '<server-application-client-id>' `
+  -SetEnvironmentVariable
+```
+
+The script preserves existing scopes and app roles, and pre-authorizes the VS Code client for:
+
+- `Mcp.Tools.ReadWrite`
+- `Mcp.Tools.Isolate`
+
 ## HTTP MCP configuration
 
-Add an HTTP MCP server entry in the client configuration:
+For the Copilot harness, create the workspace-root `.mcp.json` or open **Chat: Open
+Customizations** > **MCP Servers** > **Add Server**:
 
 ```json
 {
-  "servers": {
+  "mcpServers": {
     "azmcp-resource-quarantine": {
       "type": "http",
-      "url": "https://<control-app>.azurewebsites.cn/mcp"
+      "url": "https://<control-app-host>/mcp",
+      "oauthClientId": "aebc6443-996d-45c2-90f0-388ff96faa56",
+      "tools": ["*"]
     }
   }
 }
 ```
 
-Use the authentication flow supported by the client for the server's Entra protected resource.
-Do not place bearer tokens or client secrets in `mcp.json`.
+For a personal configuration, use the same `mcpServers` shape in
+`$COPILOT_HOME/mcp-config.json` or `~/.copilot/mcp-config.json`. The deprecated editor-managed
+`.vscode/mcp.json` format uses `servers` instead of `mcpServers`; prefer the native Copilot
+configuration above.
+
+When connecting from Azure China, set the VS Code user setting and reload the window:
+
+```json
+{
+  "microsoft-sovereign-cloud.environment": "ChinaCloud"
+}
+```
+
+Start the server and choose **Authenticate** when prompted. VS Code opens the Azure China Entra
+login flow and caches the token. Do not place bearer tokens or client secrets in `mcp.json`.
+
+In Azure China, the server advertises the Entra `oauth21/2026-08` authorization-server profile
+on `login.partner.microsoftonline.cn`. That profile advertises `S256` PKCE. The server still
+validates tokens against the separate `/v2.0` issuer, not the OAuth profile identifier. The
+legacy `login.chinacloudapi.cn` token issuer is also accepted. The public-cloud authorization
+server and token issuer remain `login.microsoftonline.com`.
 
 ## Verify discovery
 
 Start the HTTP server entry in VS Code and list tools. Only `isolate` should be available.
 If the caller lacks `Mcp.Tools.Isolate`, or the server is read-only or isolation-disabled, no
 tool is returned.
+
+In Copilot Agent mode, first verify with a read-only prompt:
+
+```text
+Use the azmcp-resource-quarantine MCP tools to list the available tools.
+Do not call isolate and do not change any Azure resource.
+```
+
+Then run the `preview` flow before any `confirm`:
+
+```text
+Use azmcp-resource-quarantine to preview isolation for resource ID
+<approved-test-resource-id> under ticket <approved-test-ticket>.
+Do not confirm, queue, or execute an Azure write.
+```
 
 ## Preview safely
 
@@ -76,7 +138,14 @@ does not rerun the Azure write. Do not automatically retry an operation in `Manu
 ## Troubleshooting
 
 - **401:** invalid audience, issuer, tenant, lifetime, or signature.
-- **403:** missing MCP base permission or dedicated isolate permission.
+- **Sign-in before a token is issued:** inspect the `authorization_servers` value in
+  `/.well-known/oauth-protected-resource/mcp`, then append `/.well-known/openid-configuration`
+  to that value. The Azure China profile must advertise `S256`. If sign-in still fails, copy the
+  full VS Code MCP error (the toast may truncate it) before retrying.
+- **MCP 403:** missing MCP base permission or dedicated isolate permission.
+- **MCP tool 403 from Azure:** the dedicated isolation identity lacks the organization-governed
+  App Service role. Check the role assignment deployment in
+  [organization-rbac.md](organization-rbac.md), not the caller's personal Azure RBAC.
 - **Tool absent:** check `--read-only`, `Isolation__Enabled`, protected-resource IDs, and caller
   authorization.
 - **Database error:** check the control identity's PostgreSQL grants and

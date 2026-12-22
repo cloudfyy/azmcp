@@ -9,6 +9,9 @@ candidate mappings. See the [inventory Runbook guide](docs/inventory-runbook.md)
 To create approved Web App and Function App lab targets, follow the
 [isolation target deployment guide](docs/isolation-target-deployment.md).
 
+For a business and engineering overview of the repository, start with the
+[project map](docs/project-map/README.md).
+
 ## Requirements
 
 - .NET 10 SDK and access to NuGet.org for local builds.
@@ -59,8 +62,9 @@ deployment. Configure:
 - PostgreSQL host, principal, audit tables, and minimum grants.
 
 See the [configuration guide](docs/configuration.md) and
-[isolation guide](docs/isolation-mcp.md). No deployment or RBAC grant is performed by this
-repository automatically.
+[isolation guide](docs/isolation-mcp.md). Application deployment intentionally does not grant
+Azure isolation permissions. Define the organization role and create its assignment separately
+through the [organization RBAC guide](docs/organization-rbac.md).
 
 For the direct App Service deployment, reconciliation or creation of the Automation and PostgreSQL
 resources, and required post-deployment database steps, see the
@@ -69,6 +73,8 @@ The guide includes the build, package, ZIP deployment, App Service restart, work
 verification, preview-only MCP smoke test, and Runbook publication sequence.
 The same control-plane Bicep deployment includes the Automation inventory Scanner Runbook shell,
 Reader assignments, optional schedule, and the existing PostgreSQL Flexible Server configuration.
+It does not create the App Service isolation role or assign Azure write permission to target
+resources.
 Before deploying, create or reconcile the MCP server Entra registration with
 [`Configure-McpEntraServerApp.ps1`](scripts/Configure-McpEntraServerApp.ps1); it outputs the Client
 ID required by the Bicep parameter file.

@@ -46,7 +46,8 @@ plane outputs.
   firewall rules using the existing server configuration;
 - all MCP, Entra, PostgreSQL, isolation, and optional notification app settings;
 - optional Web App diagnostics to an existing Log Analytics workspace;
-- optional, exact-scope role assignments for approved target Web Apps;
+- no App Service isolation role definition or target role assignments; those are governed
+  separately so application deployment cannot grant organization-wide access;
 - an Automation Account with system-assigned identity, secure networking/local-auth settings, the
   PowerShell 7.6 runtime environment, inventory Scanner Runbook shell, and optional recurring
   schedule;
@@ -178,7 +179,8 @@ Use this order:
 3. Apply PostgreSQL migrations and configure the App Service managed-identity principal and grants.
 4. Build, test, publish, and deploy the App Service package.
 5. Restart and verify the MCP endpoint, App Service health, and background-worker startup.
-6. Configure exact-scope RBAC only for approved isolation targets.
+6. Use the separate [organization RBAC deployment](organization-rbac.md) after the management
+   group hierarchy and dedicated isolation identity are approved.
 7. Upload and run the inventory Runbook before enabling its schedule.
 8. Run a preview-only MCP smoke test. Do not confirm a write against a production target.
 
@@ -478,24 +480,19 @@ verification query must use the administrator connection.
 
 ## Isolation target permissions
 
-`isolationTargetAppNames` is empty by default, so the template does not grant the control identity
-write access to any Web App. Before previewing an isolation target, add only approved exact
-top-level Web App names to this array and redeploy the Bicep template.
+The control-plane template never defines an isolation role or grants target access. This prevents an
+application deployment identity from silently creating a broad management group role assignment.
 
-```bicep
-param isolationTargetAppNames = [
-  '<approved-test-app-name>'
-]
-```
+Deploy the role definition and role assignment as two separate governance operations using the
+[organization RBAC guide](organization-rbac.md). The role contains only
+`Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`. Its definition can be created once at
+the Tenant Root or organization management group, while the assignment must target a dedicated
+workload management group beneath the platform/control-plane hierarchy.
 
-The template then creates a narrowly scoped custom role with only `Microsoft.Web/sites/read` and
-`Microsoft.Web/sites/write`, assigned at each listed Web App resource. The deployment identity needs
-permission to create custom roles and role assignments, typically Owner or User Access
-Administrator.
-
-Do not add the control Web App itself. It is always included in
-`Isolation__ProtectedResourceIds` and rejected by the application. Keep production targets out of
-this list unless a separate isolation approval and rollback procedure explicitly authorize them.
+Do not assign the role at Tenant Root and do not place the control App Service, PostgreSQL, or
+Automation Account beneath the assignment scope. The control App Service remains in
+`Isolation__ProtectedResourceIds` and is rejected by the application even if a future Azure policy
+mistake broadens inherited access.
 
 ## MCP preview smoke test
 

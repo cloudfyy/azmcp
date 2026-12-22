@@ -97,7 +97,9 @@ public static class ServerHost
             jwt.SaveToken = true;
             jwt.RequireHttpsMetadata = true;
             jwt.TokenValidationParameters.ValidateIssuer = true;
-            jwt.TokenValidationParameters.ValidIssuer = entra.Authority;
+            jwt.TokenValidationParameters.ValidIssuers = entra.IsAzureChina
+                ? [entra.Authority, $"{entra.Cloud.AuthorityHost.AbsoluteUri.TrimEnd('/')}/{entra.TenantId}/v2.0"]
+                : [entra.Authority];
             jwt.TokenValidationParameters.ValidateAudience = true;
             jwt.TokenValidationParameters.ValidateLifetime = true;
             jwt.TokenValidationParameters.ValidateIssuerSigningKey = true;
@@ -109,7 +111,7 @@ public static class ServerHost
             authentication.ResourceMetadata = new ProtectedResourceMetadata
             {
                 Resource = entra.Resource.AbsoluteUri,
-                AuthorizationServers = [entra.Authority],
+                AuthorizationServers = [entra.AuthorizationServer],
                 ScopesSupported =
                 [
                     $"api://{entra.ClientId}/{EntraSettings.RequiredScope}",

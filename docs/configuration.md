@@ -155,8 +155,9 @@ HTTP requires a valid Microsoft Entra access token; MCP access cannot be anonymo
 4. Define application roles `Mcp.Tools.ReadWrite.All` and `Mcp.Tools.Isolate.All` for
    application callers. Authorization for `isolate` requires its permission in addition to the
    base MCP permission. See the [isolation guide](isolation-mcp.md).
-5. Grant the control App Service managed identity exact-target App Service write permission and
-   PostgreSQL access. The calling user is authorized by the MCP scopes/roles and incident
+5. Grant the dedicated isolation identity the organization-approved App Service role separately
+   through the [organization RBAC deployment](organization-rbac.md), and grant the control
+   identity PostgreSQL access. The calling user is authorized by the MCP scopes/roles and incident
    process, not by direct Azure RBAC for `isolate`.
 
 For Azure China, create or reconcile the server registration idempotently with:

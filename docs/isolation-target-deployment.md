@@ -261,64 +261,24 @@ ORDER BY
 Confirm the latest completed generation contains both the Web App and Function App resource IDs.
 IP/hostname preview rejects stale or ambiguous inventory evidence.
 
-## 7. Grant the control identity exact target access
+## 7. Grant organization-governed target access
 
-Keep `isolationTargetAppNames` empty while creating infrastructure. After the targets and inventory
-are reviewed, populate `main.bicepparam` with exact top-level site names:
+The target deployment does not grant access to itself, and the control-plane deployment no longer
+contains an RBAC module. After the targets, management groups, and inventory are reviewed, follow
+the [organization RBAC guide](organization-rbac.md) to:
 
-```bicep
-param isolationTargetAppNames = [
-  '<web-app-target-name>'
-  '<function-app-target-name>'
-]
-```
+1. define the custom role once at the organization/tenant root management group;
+2. assign it separately at the approved workload management group; and
+3. assign it only to the dedicated isolation worker managed identity.
 
-Review and redeploy the control plane:
+The custom role contains only `Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`. Do not use
+Website Contributor, Contributor, or Owner as a convenience shortcut. If the organization has not
+yet created a workload management group beneath the platform/control-plane hierarchy, stop and
+create/review that hierarchy separately before creating a role assignment.
 
-```powershell
-az deployment sub what-if `
-  --subscription $SubscriptionId `
-  --location $Location `
-  --template-file .\infra\control-plane\main.bicep `
-  --parameters .\infra\control-plane\main.bicepparam
-
-az deployment sub create `
-  --subscription $SubscriptionId `
-  --location $Location `
-  --name $ControlPlaneDeploymentName `
-  --template-file .\infra\control-plane\main.bicep `
-  --parameters .\infra\control-plane\main.bicepparam
-```
-
-The custom role allows only:
-
-```text
-Microsoft.Web/sites/read
-Microsoft.Web/sites/write
-```
-
-It is assigned only at the listed target resource scopes. Do not assign Reader or Contributor at
-resource-group or subscription scope merely to make preview work.
-
-Verify:
-
-```powershell
-$controlAssignments = az role assignment list `
-  --all `
-  --assignee-object-id $ControlManagedIdentityObjectId `
-  --fill-principal-name false `
-  --output json | ConvertFrom-Json
-
-$controlAssignments |
-  Where-Object scope -IEq $webTarget.webAppResourceId.value |
-  Select-Object roleDefinitionName, scope, principalId |
-  Format-Table -AutoSize
-
-$controlAssignments |
-  Where-Object scope -IEq $functionTarget.functionAppResourceId.value |
-  Select-Object roleDefinitionName, scope, principalId |
-  Format-Table -AutoSize
-```
+Verify with the commands in [organization-rbac.md](organization-rbac.md). A successful role
+definition deployment creates no access by itself; access begins only when the separate role
+assignment deployment succeeds.
 
 ## 8. Preview both targets
 

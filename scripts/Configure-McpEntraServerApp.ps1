@@ -4,6 +4,7 @@
 param(
     [string] $DisplayName = 'azmcp-mcp-server',
     [string] $ApplicationId,
+    [guid] $VisualStudioCodeClientId = 'aebc6443-996d-45c2-90f0-388ff96faa56',
     [switch] $SetEnvironmentVariable
 )
 
@@ -129,6 +130,36 @@ function Merge-Roles {
     return $merged
 }
 
+function Merge-PreAuthorizedApplications {
+    param(
+        [object[]] $Existing,
+        [string[]] $RequiredPermissionIds
+    )
+
+    $clientId = $VisualStudioCodeClientId.ToString()
+    $current = $Existing |
+        Where-Object appId -eq $clientId |
+        Select-Object -First 1
+    $currentPermissionIds = if ($null -ne $current) {
+        @($current.delegatedPermissionIds)
+    }
+    else {
+        @()
+    }
+    $delegatedPermissionIds = @(
+        $currentPermissionIds + @($RequiredPermissionIds) |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            Select-Object -Unique
+    )
+    $merged = @($Existing | Where-Object { $_.appId -ne $clientId })
+    $merged += [PSCustomObject]@{
+        appId = $clientId
+        delegatedPermissionIds = $delegatedPermissionIds
+    }
+
+    return $merged
+}
+
 if ($ApplicationId) {
     $parsedApplicationId = [guid]::Empty
     $isValidApplicationId = [guid]::TryParse($ApplicationId, [ref] $parsedApplicationId)
@@ -169,6 +200,16 @@ $existingScopes = @($application.api.oauth2PermissionScopes)
 $existingRoles = @($application.appRoles)
 $scopes = @(Merge-Scopes $existingScopes)
 $roles = @(Merge-Roles $existingRoles)
+$requiredScopeIds = @(
+    foreach ($requiredScope in $requiredScopes) {
+        ($scopes | Where-Object value -eq $requiredScope.Value | Select-Object -First 1).id
+    }
+)
+$preAuthorizedApplications = @(
+    Merge-PreAuthorizedApplications `
+        -Existing @($application.api.preAuthorizedApplications) `
+        -RequiredPermissionIds $requiredScopeIds
+)
 
 if ($PSCmdlet.ShouldProcess($clientId, 'Configure MCP scopes, roles, identifier URI, and v2 access tokens')) {
     $api = [ordered] @{}
@@ -176,6 +217,7 @@ if ($PSCmdlet.ShouldProcess($clientId, 'Configure MCP scopes, roles, identifier 
         $api[$property.Name] = $property.Value
     }
     $api['oauth2PermissionScopes'] = $scopes
+    $api['preAuthorizedApplications'] = $preAuthorizedApplications
     $api['requestedAccessTokenVersion'] = 2
     $patch = [ordered] @{
         displayName = $DisplayName
@@ -236,5 +278,6 @@ else {
     IdentifierUri = $identifierUri
     DelegatedScopes = @($requiredScopes.Value)
     ApplicationRoles = @($requiredRoles.Value)
+    PreAuthorizedMcpClientId = $VisualStudioCodeClientId.ToString()
     EnvironmentVariableSet = [bool] $SetEnvironmentVariable
 }

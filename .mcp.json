@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "azmcp-resource-quarantine": {
+      "type": "http",
+      "url": "https://app-azmcp-test-libspl3jj7.chinacloudsites.cn/mcp",
+      "oauthClientId": "aebc6443-996d-45c2-90f0-388ff96faa56",
+      "tools": ["*"]
+    }
+  }
+}

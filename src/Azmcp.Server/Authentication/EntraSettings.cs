@@ -15,7 +15,13 @@ public sealed record EntraSettings(
     public const string RequiredRole = "Mcp.Tools.ReadWrite.All";
     public const string RequiredIsolationScope = "Mcp.Tools.Isolate";
     public const string RequiredIsolationRole = "Mcp.Tools.Isolate.All";
-    public string Authority => $"{Cloud.AuthorityHost.AbsoluteUri.TrimEnd('/')}/{TenantId}/v2.0";
+    public bool IsAzureChina => Cloud.AuthorityHost == Azure.Identity.AzureAuthorityHosts.AzureChina;
+    public string Authority => IsAzureChina
+        ? $"https://login.partner.microsoftonline.cn/{TenantId}/v2.0"
+        : $"{Cloud.AuthorityHost.AbsoluteUri.TrimEnd('/')}/{TenantId}/v2.0";
+    public string AuthorizationServer => IsAzureChina
+        ? $"https://login.partner.microsoftonline.cn/{TenantId}/oauth21/2026-08"
+        : Authority;
 
     public static EntraSettings Load(IConfiguration configuration, AzureCloudSettings cloud)
     {
