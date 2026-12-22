@@ -158,7 +158,7 @@ Runbook 运行时下载并校验固定哈希的 Npgsql 包；收集或 DNS 失�
 | `modules/automation-scanner.bicep` | Automation、运行时环境、Runbook shell、可选调度 |
 | `modules/subscription-reader.bicep` | 扫描身份的订阅 Reader |
 | `modules/isolation-rbac.bicep` | 控制身份对批准目标的精确范围角色 |
-| `infra/postgres/001-004` | 操作、Worker、通知与直接资源 ID 的顺序迁移 |
+| `infra/postgres/000-006` | Inventory、隔离操作、Worker、通知与任务管理的顺序迁移 |
 
 ## 测试地图
 

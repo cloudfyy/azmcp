@@ -4,6 +4,8 @@
 
 ### Features Added
 
+- Added the `000-inventory-schema.sql` baseline migration for inventory generations, mappings, and
+  scan logs required by a fresh PostgreSQL deployment.
 - Added an authenticated HTTP-only Azure MCP control server for App Service.
 - Added Entra delegated-user OBO and explicit hosting-identity authentication strategies.
 - Added a disabled-by-default, HTTP-only `isolate` MCP tool for inventory-confirmed App Service targets,

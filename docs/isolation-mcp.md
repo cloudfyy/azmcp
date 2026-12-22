@@ -107,13 +107,16 @@ separate ownership.
 ## PostgreSQL setup
 
 As the separate database administrator, apply
+[`000-inventory-schema.sql`](../infra/postgres/000-inventory-schema.sql),
 [`001-isolation-operations.sql`](../infra/postgres/001-isolation-operations.sql),
 [`002-isolation-worker.sql`](../infra/postgres/002-isolation-worker.sql),
-optional [`003-isolation-notifications.sql`](../infra/postgres/003-isolation-notifications.sql),
-[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql), and
+[`003-isolation-notifications.sql`](../infra/postgres/003-isolation-notifications.sql),
+[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql),
 [`005-operation-management.sql`](../infra/postgres/005-operation-management.sql), and
 [`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql), in order.
-Apply migration 003 when notifications are enabled. Migration 004 is required before deploying
+Migration 000 creates the `inventory.generations`, `inventory.mappings`, and
+`inventory.scan_log` prerequisites used by the Automation scanner.
+Run all migrations, including 003, for a fresh environment. Migration 004 is required before deploying
 direct resource ID support, including on existing databases; direct operations store a null
 inventory generation ID. Migration 005 adds the `Cancelled` terminal status and caller-scoped
 lookup indexes. It must be applied before deploying the cancellation and query actions.

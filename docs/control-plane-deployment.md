@@ -114,10 +114,13 @@ secret. The App Service uses its managed identity for ARM, PostgreSQL, and optio
 operations. A separate MCP client registration must request/consent to the delegated scopes, or
 receive assignments for the application roles.
 
-Apply the PostgreSQL migrations in numeric order, including
-[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql) and
+Apply the PostgreSQL migrations in numeric order, beginning with
+[`000-inventory-schema.sql`](../infra/postgres/000-inventory-schema.sql), then
+`001` through `003`, followed by
+[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql),
 [`005-operation-management.sql`](../infra/postgres/005-operation-management.sql) and
-[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql). A database
+[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql). Run all `000` through
+`006` migrations for a fresh environment. A database
 administrator must then create the App Service managed-identity principal and apply the minimum
 grants. Follow [Configure the App Service PostgreSQL principal](postgres-control-principal.md) for
 the exact principal name, object ID, SQL, and verification commands. Use the generated Web App name

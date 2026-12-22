@@ -153,6 +153,11 @@ and grants.
 
 ## 2. Apply the minimum grants
 
+For a fresh `inventory` database, run
+[`000-inventory-schema.sql`](../infra/postgres/000-inventory-schema.sql) before the isolation
+migrations and these grants. This creates the scanner-owned inventory tables, including
+`inventory.scan_log`.
+
 Connect to the database named by **`$PostgresDatabaseName`** as the PostgreSQL Entra administrator
 and run:
 

@@ -81,6 +81,12 @@ The PostgreSQL principal must have:
 
 The database administrator remains a separate Entra identity.
 
+For a fresh database, apply
+[`000-inventory-schema.sql`](../infra/postgres/000-inventory-schema.sql) before
+`001` through `006` or before granting identities access. Migration 000 creates the
+`inventory.generations`, `inventory.mappings`, and `inventory.scan_log` tables used by this
+Runbook. Existing environments should keep the script in their migration chain; it is idempotent.
+
 ## Driver
 
 The Runbook downloads Npgsql 10 from NuGet at runtime, verifies its SHA-512 package hash, and
