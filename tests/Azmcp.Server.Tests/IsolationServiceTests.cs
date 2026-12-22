@@ -4,6 +4,7 @@ using Azmcp.Server.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using Xunit;
 
 namespace Azmcp.Server.Tests;
@@ -151,6 +152,92 @@ public sealed class IsolationServiceTests
             step => step.StartsWith("az rest --method patch", StringComparison.Ordinal));
         await executor.DidNotReceiveWithAnyArgs()
             .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task DirectResourceIdPreviewUsesArmWithoutInventoryAndPersistsApprovalPlan()
+    {
+        var (service, repository, executor) = CreateService();
+        executor.ReadBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
+            .Returns(Baseline());
+        IsolationOperation? stored = null;
+        repository.CreatePreviewAsync(
+                Arg.Do<IsolationOperation>(operation => stored = operation),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        var result = await service.ExecuteAsync(
+            Preview() with { Target = FirstResourceId },
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("ready-for-confirmation", result.Status);
+        Assert.NotNull(stored);
+        Assert.Null(stored.InventoryGenerationId);
+        Assert.Null(result.Plan!.InventoryGenerationId);
+        Assert.Equal(FirstResourceId.ToLowerInvariant(), result.Plan.ResourceId);
+        Assert.Equal(Actor, stored.ActorId);
+        Assert.Equal(IsolationOperationStatus.PendingApproval, stored.Status);
+        Assert.Contains(result.Gaps, gap => gap.Contains("without inventory", StringComparison.Ordinal));
+        await repository.DidNotReceiveWithAnyArgs().GetLatestLookupAsync(null!, CancellationToken.None);
+        await executor.DidNotReceiveWithAnyArgs().DisablePublicNetworkAsync(null!, null!, CancellationToken.None);
+
+        repository.GetOperationAsync(stored.OperationId, Arg.Any<CancellationToken>()).Returns(stored);
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(Confirm(stored), "tenant:other", TestContext.Current.CancellationToken));
+        Assert.Equal(403, error.Status);
+        var approval = await service.ExecuteAsync(
+            Confirm(stored, includeConfirmation: false), Actor, TestContext.Current.CancellationToken);
+        Assert.Equal("ApprovalRequired", approval.Status);
+        await repository.DidNotReceiveWithAnyArgs().QueueAsync(Guid.Empty, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task DirectResourceIdRejectsProtectedSiteBeforeArmRead()
+    {
+        var (service, repository, executor) = CreateService();
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Preview() with { Target = ControlAppResourceId },
+                Actor,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(403, error.Status);
+        await executor.DidNotReceiveWithAnyArgs().ReadBaselineAsync(null!, CancellationToken.None);
+        await repository.DidNotReceiveWithAnyArgs().CreatePreviewAsync(null!, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task DirectResourceIdDoesNotCreatePlanWhenArmReadFails()
+    {
+        var (service, repository, executor) = CreateService();
+        executor.ReadBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new ArmRequestException(404, "read"));
+
+        await Assert.ThrowsAsync<ArmRequestException>(() =>
+            service.ExecuteAsync(
+                Preview() with { Target = FirstResourceId },
+                Actor,
+                TestContext.Current.CancellationToken));
+
+        await repository.DidNotReceiveWithAnyArgs().CreatePreviewAsync(null!, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task DirectResourceIdDoesNotCreatePlanForMismatchedArmResource()
+    {
+        var (service, repository, executor) = CreateService();
+        executor.ReadBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
+            .Returns(Baseline(resourceId: SecondResourceId));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.ExecuteAsync(
+                Preview() with { Target = FirstResourceId },
+                Actor,
+                TestContext.Current.CancellationToken));
+
+        await repository.DidNotReceiveWithAnyArgs().CreatePreviewAsync(null!, CancellationToken.None);
     }
 
     [Fact]

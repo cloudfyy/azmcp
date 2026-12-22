@@ -24,6 +24,26 @@ public sealed class IsolateOptionsTests
     }
 
     [Fact]
+    public void PreviewAcceptsDirectResourceId()
+    {
+        var options = Parse($$"""
+            {"action":"preview","target":"{{ResourceId}}","ticket":"INC-42"}
+            """);
+
+        Assert.Equal(ResourceId, options.Target);
+        Assert.Null(options.SelectedResourceId);
+    }
+
+    [Fact]
+    public void PreviewRejectsConflictingResourceIds()
+    {
+        Assert.Throws<ToolInputException>(() => Parse($$"""
+            {"action":"preview","target":"{{ResourceId}}","ticket":"INC-42",
+             "selectedResourceId":"{{ResourceId}}-other"}
+            """));
+    }
+
+    [Fact]
     public void ConfirmAcceptsExactUuidAndSha256()
     {
         var options = Parse(
@@ -64,6 +84,7 @@ public sealed class IsolateOptionsTests
     [InlineData("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42","operationId":"x"}""")]
     [InlineData("""{"action":"confirm","operationId":"11111111-1111-1111-1111-111111111111","planDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","confirmation":"APPROVE","target":"20.10.20.30"}""")]
     [InlineData("""{"action":"preview","target":"not a hostname","ticket":"INC-42"}""")]
+    [InlineData("""{"action":"preview","target":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.Web/sites/app/slots/staging","ticket":"INC-42"}""")]
     [InlineData("""{"action":"preview","target":"20.10.20.30","port":0,"ticket":"INC-42"}""")]
     [InlineData("""{"action":"preview","target":"20.10.20.30","path":"admin","ticket":"INC-42"}""")]
     [InlineData("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42","unexpected":true}""")]

@@ -163,6 +163,37 @@ public sealed class HttpProtocolTests()
     }
 
     [Fact]
+    public async Task AuthorizedClientCanPreviewDirectResourceId()
+    {
+        const string resourceId =
+            "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.Web/sites/app-test";
+        var service = Substitute.For<IIsolationService>();
+        service.ExecuteAsync(Arg.Any<IsolateOptions>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new IsolateResult(
+                "preview", "ready-for-confirmation", Guid.NewGuid(), resourceId,
+                [], [], null, "confirm explicitly", []));
+        await using var app = await StartAsync(isolationEnabled: true, isolationService: service);
+        using var client = app.GetTestClient();
+        await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
+
+        var result = await mcp.CallToolAsync(
+            IsolateCommand.ToolName,
+            new Dictionary<string, object?>
+            {
+                ["action"] = "preview",
+                ["target"] = resourceId,
+                ["ticket"] = "INC-42"
+            },
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsError);
+        await service.Received(1).ExecuteAsync(
+            Arg.Is<IsolateOptions>(options => options.Target == resourceId),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task BaseMcpPermissionDoesNotDiscoverIsolate()
     {
         await using var app = await StartAsync(isolationEnabled: true);

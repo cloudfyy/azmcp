@@ -33,29 +33,51 @@ public sealed class IsolationService(
         CancellationToken cancellationToken)
     {
         EnsureEnabled();
-        var lookup = await repository.GetLatestLookupAsync(
-            options.Target!,
-            cancellationToken);
-        if (lookup.GenerationId == Guid.Empty)
+        Guid? inventoryGenerationId = null;
+        IsolationCandidate[] candidates;
+        IsolationCandidate? selected;
+        var directResourceId = AzureResourceId.TryValidateWebSite(options.Target!);
+        if (directResourceId)
         {
-            throw new ToolInputException("No complete inventory generation exists.", 409);
+            var resourceId = AzureResourceId.Normalize(options.Target!);
+            if (options.SelectedResourceId is not null
+                && AzureResourceId.Normalize(options.SelectedResourceId) != resourceId)
+            {
+                throw new ToolInputException("selectedResourceId must match the target resource ID.");
+            }
+
+            var protectedResource = settings.IsProtectedResource(resourceId);
+            selected = new IsolationCandidate(
+                resourceId, [], [], [], ["arm-baseline"], DateTimeOffset.UtcNow,
+                !protectedResource, protectedResource);
+            candidates = [selected];
+        }
+        else
+        {
+            var lookup = await repository.GetLatestLookupAsync(options.Target!, cancellationToken);
+            if (lookup.GenerationId == Guid.Empty)
+            {
+                throw new ToolInputException("No complete inventory generation exists.", 409);
+            }
+
+            var age = DateTimeOffset.UtcNow - lookup.CompletedAt;
+            if (age < TimeSpan.Zero || age > settings.MaxInventoryAge)
+            {
+                throw new ToolInputException(
+                    $"Inventory evidence is stale. It must be newer than {settings.MaxInventoryAge.TotalMinutes:0} minutes.",
+                    409);
+            }
+
+            inventoryGenerationId = lookup.GenerationId;
+            candidates = BuildCandidates(lookup.Mappings);
+            if (candidates.Length == 0)
+            {
+                throw new ToolInputException("No inventory candidate matched the supplied target.", 404);
+            }
+
+            selected = SelectCandidate(candidates, options.SelectedResourceId);
         }
 
-        var age = DateTimeOffset.UtcNow - lookup.CompletedAt;
-        if (age < TimeSpan.Zero || age > settings.MaxInventoryAge)
-        {
-            throw new ToolInputException(
-                $"Inventory evidence is stale. It must be newer than {settings.MaxInventoryAge.TotalMinutes:0} minutes.",
-                409);
-        }
-
-        var candidates = BuildCandidates(lookup.Mappings);
-        if (candidates.Length == 0)
-        {
-            throw new ToolInputException("No inventory candidate matched the supplied target.", 404);
-        }
-
-        var selected = SelectCandidate(candidates, options.SelectedResourceId);
         if (selected is null)
         {
             return new IsolateResult(
@@ -127,7 +149,7 @@ public sealed class IsolationService(
             };
         var planDigest = HashPlan(
             operationId,
-            lookup.GenerationId,
+            inventoryGenerationId,
             actorId,
             options.Target!,
             options.Hostname,
@@ -141,7 +163,7 @@ public sealed class IsolationService(
             expiresAt);
         var plan = new IsolationPreviewPlan(
             operationId,
-            lookup.GenerationId,
+            inventoryGenerationId,
             options.Target!,
             options.Ticket!,
             selected.ResourceId,
@@ -154,7 +176,7 @@ public sealed class IsolationService(
             rollbackSteps);
         var operation = new IsolationOperation(
             operationId,
-            lookup.GenerationId,
+            inventoryGenerationId,
             actorId,
             options.Target!,
             options.Hostname,
@@ -184,7 +206,7 @@ public sealed class IsolationService(
             operationId,
             options.Target,
             candidates,
-            [],
+            directResourceId ? ["Resource ID was verified against ARM without inventory confirmation."] : [],
             plan,
             $"Confirm with: APPROVE {operationId:D} {planDigest}",
             rollbackSteps);

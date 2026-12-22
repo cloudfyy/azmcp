@@ -26,19 +26,20 @@ The output contains resource IDs only and no credentials.
 
 `isolate` uses three logical phases on one MCP tool:
 
-1. `preview` resolves the target against the latest complete PostgreSQL inventory generation.
+1. `preview` resolves an IP or hostname against the latest complete PostgreSQL inventory generation,
+   or verifies a direct App Service resource ID with Azure Resource Manager (ARM).
 2. `confirm` validates caller, approval, operation ID, and plan digest, then atomically queues the
    operation without waiting for Azure.
 3. `status` reads the operation result produced by the App Service PostgreSQL Worker.
 
 The server:
 
-- publishes a plan only for an inventory-confirmed `Microsoft.Web/sites` target;
+- publishes a plan for a `Microsoft.Web/sites` target confirmed by inventory or directly by ARM;
 - supports both Azure Web Apps and top-level Function Apps because both use
   `Microsoft.Web/sites`; the ARM baseline `kind` identifies the workload;
 - rejects the protected Automation Account, PostgreSQL server, and control App Service;
 - requires explicit selection when an IP or hostname maps to multiple resources;
-- rejects stale inventory;
+- rejects stale inventory for IP and hostname lookup; direct resource IDs do not require inventory;
 - returns `already-isolated` when `publicNetworkAccess` is already `Disabled`;
 - records an audit preview in PostgreSQL but performs no Azure write;
 - binds confirmation to the authenticated caller, operation ID, plan digest, target, ticket, and
@@ -84,11 +85,15 @@ the App Service managed identity, not an end user, owns the scoped Azure write a
 
 ## PostgreSQL setup
 
-Apply [`infra/postgres/001-isolation-operations.sql`](../infra/postgres/001-isolation-operations.sql)
-first and
-[`infra/postgres/002-isolation-worker.sql`](../infra/postgres/002-isolation-worker.sql)
-second as the separate database administrator. Then create the control App Service Entra principal as a
-non-administrator service identity and apply the minimum grants shown in both migrations.
+As the separate database administrator, apply
+[`001-isolation-operations.sql`](../infra/postgres/001-isolation-operations.sql),
+[`002-isolation-worker.sql`](../infra/postgres/002-isolation-worker.sql), and
+[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql), in order.
+Apply [`003-isolation-notifications.sql`](../infra/postgres/003-isolation-notifications.sql)
+when notifications are enabled. Migration 004 is required before deploying direct resource ID
+support, including on existing databases; direct operations store a null inventory generation ID.
+Then create the control App Service Entra principal as a non-administrator service identity and
+apply the minimum grants shown in the migrations.
 
 The control principal can read `inventory.generations` and `inventory.mappings`. It can insert
 operation records and update only the documented status, queue, lease, and outcome columns in
@@ -149,6 +154,11 @@ dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj `
 
 ### Preview
 
+Set `target` to an IP address, DNS hostname, or exact top-level Web App or Function App resource ID.
+An IP or hostname must match fresh inventory. A resource ID is read directly from ARM, even when it
+is absent from inventory; the preview reports this and remains subject to protected-resource checks,
+the hosting identity's Azure RBAC, approval, and baseline verification.
+
 ```json
 {
   "name": "isolate",
@@ -160,6 +170,19 @@ dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj `
     "path": "/",
     "ticket": "INC-0042",
     "selectedResourceId": "/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<test-app>"
+  }
+}
+```
+
+For direct resource ID lookup, for example:
+
+```json
+{
+  "name": "isolate",
+  "arguments": {
+    "action": "preview",
+    "target": "/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<app>",
+    "ticket": "INC-0042"
   }
 }
 ```

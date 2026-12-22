@@ -34,7 +34,7 @@ public sealed record AppServiceBaseline(
 
 public sealed record IsolationPreviewPlan(
     Guid OperationId,
-    Guid InventoryGenerationId,
+    Guid? InventoryGenerationId,
     string Target,
     string Ticket,
     string ResourceId,
@@ -48,7 +48,7 @@ public sealed record IsolationPreviewPlan(
 
 public sealed record IsolationOperation(
     Guid OperationId,
-    Guid InventoryGenerationId,
+    Guid? InventoryGenerationId,
     string ActorId,
     string Target,
     string? Hostname,

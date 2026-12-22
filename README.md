@@ -1,7 +1,7 @@
 # Azure App Service isolation MCP server
 
 An HTTP-only Azure MCP control service hosted by Windows Azure App Service. The server exposes a
-single guarded `isolate` MCP tool for an inventory-confirmed App Service target.
+single guarded `isolate` MCP tool for an App Service target identified by inventory or resource ID.
 
 The repository also contains the Azure China inventory Automation Runbook that supplies those
 candidate mappings. See the [inventory Runbook guide](docs/inventory-runbook.md) and the

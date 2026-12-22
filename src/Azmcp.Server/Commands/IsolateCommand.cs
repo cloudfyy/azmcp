@@ -308,10 +308,11 @@ public sealed class IsolateCommand(
     {
         Name = ToolName,
         Description = """
-            Previews or confirms isolation of an inventory-confirmed Azure Web App or Function App target.
+            Previews or confirms isolation of an Azure Web App or Function App target.
             A preview performs no Azure writes, records an audit preview in PostgreSQL, checks the
-            latest complete inventory generation, and returns candidates plus a short-lived plan
-            digest and manual restore instructions.
+            latest complete inventory generation for IP or hostname targets, or verifies a direct
+            resource ID against Azure ARM without inventory confirmation. It returns candidates plus
+            a short-lived plan digest and manual restore instructions.
             Confirm requires the exact operation ID and plan digest. When the client does not provide
             the confirmation text, the server returns ApprovalRequired for elicitation or explicit
             confirmation fallback. A confirmed operation is queued in PostgreSQL and processed
@@ -339,9 +340,9 @@ public sealed class IsolateCommand(
                     "action": { "const": "preview" },
                     "target": {
                       "type": "string",
-                      "description": "Public IP address or DNS hostname to resolve.",
+                      "description": "IP address or DNS hostname to resolve from inventory, or the exact Azure Web App or Function App resource ID to verify directly with ARM.",
                       "minLength": 1,
-                      "maxLength": 253
+                      "maxLength": 2048
                     },
                     "hostname": {
                       "type": "string",

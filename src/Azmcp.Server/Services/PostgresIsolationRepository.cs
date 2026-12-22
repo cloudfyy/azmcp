@@ -93,7 +93,8 @@ public sealed class PostgresIsolationRepository(
             )
             """;
         command.Parameters.AddWithValue("operationId", operation.OperationId);
-        command.Parameters.AddWithValue("inventoryGenerationId", operation.InventoryGenerationId);
+        command.Parameters.AddWithValue("inventoryGenerationId", NpgsqlDbType.Uuid,
+            (object?)operation.InventoryGenerationId ?? DBNull.Value);
         command.Parameters.AddWithValue("actorId", operation.ActorId);
         command.Parameters.AddWithValue("target", operation.Target);
         command.Parameters.AddWithValue("hostname", (object?)operation.Hostname ?? DBNull.Value);
@@ -456,7 +457,7 @@ public sealed class PostgresIsolationRepository(
             ?? throw new InvalidOperationException("Stored manual rollback steps are invalid.");
         return new IsolationOperation(
             reader.GetGuid(0),
-            reader.GetGuid(1),
+            reader.IsDBNull(1) ? null : reader.GetGuid(1),
             reader.GetString(2),
             reader.GetString(3),
             reader.IsDBNull(4) ? null : reader.GetString(4),

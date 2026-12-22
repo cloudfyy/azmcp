@@ -111,6 +111,13 @@ public sealed record IsolateOptions(
 
             ValidateTicket(Ticket);
             ValidateOptionalResourceId(SelectedResourceId);
+            if (AzureResourceId.TryValidateWebSite(Target!)
+                && SelectedResourceId is not null
+                && AzureResourceId.Normalize(Target!) != AzureResourceId.Normalize(SelectedResourceId))
+            {
+                throw new ToolInputException("selectedResourceId must match the target resource ID.");
+            }
+
             return;
         }
 
@@ -150,16 +157,18 @@ public sealed record IsolateOptions(
 
     private static void ValidateTarget(string? target)
     {
-        if (string.IsNullOrWhiteSpace(target) || target.Length > 253 || target != target.Trim()
+        if (string.IsNullOrWhiteSpace(target) || target.Length > 2048 || target != target.Trim()
             || target.Any(char.IsControl))
         {
-            throw new ToolInputException("target must be a trimmed public IP address or domain.");
+            throw new ToolInputException("target must be a trimmed IP address, domain, or Web App resource ID.");
         }
 
-        if (!System.Net.IPAddress.TryParse(target, out _)
-            && (target != NormalizeHostname(target) || Uri.CheckHostName(target) != UriHostNameType.Dns))
+        if (!AzureResourceId.TryValidateWebSite(target)
+            && (target.Length > 253
+                || (!System.Net.IPAddress.TryParse(target, out _)
+                    && (target != NormalizeHostname(target) || Uri.CheckHostName(target) != UriHostNameType.Dns))))
         {
-            throw new ToolInputException("target is not a valid DNS hostname or IP address.");
+            throw new ToolInputException("target is not a valid DNS hostname, IP address, or Web App resource ID.");
         }
     }
 

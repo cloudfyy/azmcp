@@ -74,11 +74,16 @@ public sealed class IsolationOperationProcessorTests
             .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
     }
 
-    [Fact]
-    public async Task ExactBaselineIsPatchedAndVerified()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExactBaselineIsPatchedAndVerified(bool hasInventoryGeneration)
     {
         var (processor, repository, executor) = CreateProcessor();
-        var operation = Operation();
+        var operation = Operation() with
+        {
+            InventoryGenerationId = hasInventoryGeneration ? Guid.NewGuid() : null
+        };
         executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
             .Returns(Baseline(), Baseline("Disabled"));
 
