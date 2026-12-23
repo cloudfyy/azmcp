@@ -49,9 +49,64 @@ if (-not $help.Synopsis -or -not $help.Description) {
 $previousPreference = $PSNativeCommandUseErrorActionPreference
 try {
     $PSNativeCommandUseErrorActionPreference = $false
-    $null = & az bicep build --file $bicep --stdout --only-show-errors
+    $compiledTemplateJson = & az bicep build --file $bicep --stdout --only-show-errors
     if ($LASTEXITCODE -ne 0) {
         throw 'The scanner Bicep template did not compile.'
+    }
+
+    $compiledTemplate = (
+        $compiledTemplateJson -join [Environment]::NewLine
+    ) | ConvertFrom-Json
+    $accountDeployment = @(
+        $compiledTemplate.resources | Where-Object { $_.name -eq 'azmcp-automation-account' }
+    )[0]
+    if (
+        $null -eq $accountDeployment -or
+        [string] $accountDeployment.condition -cne
+            "[not(parameters('userExistsAutomationAccount'))]"
+    ) {
+        throw 'The Automation Account deployment is not conditional on the existing resource ID.'
+    }
+
+    $accountValidation = [string] $compiledTemplate.variables.validatedAutomationAccountResourceId
+    foreach ($requiredValidation in @(
+            'existAutomationAccountId is required when userExistsAutomationAccount is true.',
+            'newAutoamtionAccountName must be empty when userExistsAutomationAccount is true.',
+            'existAutomationAccountId must be empty when userExistsAutomationAccount is false.'
+        )) {
+        if (-not $accountValidation.Contains($requiredValidation, [StringComparison]::Ordinal)) {
+            throw "The Automation Account mode is missing validation: $requiredValidation"
+        }
+    }
+
+    $controlAppDeployment = @(
+        $compiledTemplate.resources | Where-Object { $_.name -eq 'azmcp-control-app-service' }
+    )[0]
+    $webApp = @(
+        $controlAppDeployment.properties.template.resources |
+            Where-Object { $_.type -eq 'Microsoft.Web/sites' }
+    )[0]
+    if (
+        $null -eq $webApp -or
+        [string] $webApp.properties.virtualNetworkSubnetId -cne
+            "[if(parameters('enableVnetIntegration'), variables('validatedSubnetResourceId'), null())]"
+    ) {
+        throw 'The control Web App VNet integration is not controlled by the enablement switch.'
+    }
+
+    $vnetValidation = [string] $controlAppDeployment.properties.template.variables.validatedVnetResourceId
+    $subnetValidation = [string] $controlAppDeployment.properties.template.variables.validatedSubnetResourceId
+    foreach ($requiredValidation in @(
+            'vnetResourceId is required when control plane VNet integration is enabled.',
+            'subnetResourceId is required when control plane VNet integration is enabled.',
+            'subnetResourceId must identify a subnet in vnetResourceId.'
+        )) {
+        if (
+            -not $vnetValidation.Contains($requiredValidation, [StringComparison]::Ordinal) -and
+            -not $subnetValidation.Contains($requiredValidation, [StringComparison]::Ordinal)
+        ) {
+            throw "The control Web App VNet integration is missing validation: $requiredValidation"
+        }
     }
 }
 finally {

@@ -13,22 +13,8 @@ param scheduleStartTime string
 param scheduleFrequency string
 param scheduleInterval int
 
-resource account 'Microsoft.Automation/automationAccounts@2024-10-23' = {
+resource account 'Microsoft.Automation/automationAccounts@2024-10-23' existing = {
   name: automationAccountName
-  location: location
-  identity: {
-    type: 'SystemAssigned'
-  }
-  properties: {
-    disableLocalAuth: true
-    publicNetworkAccess: false
-    sku: {
-      name: 'Basic'
-    }
-  }
-  tags: {
-    purpose: 'postgresql-automation-test'
-  }
 }
 
 resource runtime 'Microsoft.Automation/automationAccounts/runtimeEnvironments@2024-10-23' = {

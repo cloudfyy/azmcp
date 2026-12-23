@@ -25,9 +25,7 @@ $ControlOutputs = az deployment sub show `
   --query 'properties.outputs' `
   --output json | ConvertFrom-Json
 
-$AutomationAccountName = (
-    $ControlOutputs.automationAccountResourceId.value -split '/'
-)[-1]
+$AutomationAccountResourceId = $ControlOutputs.automationAccountResourceId.value
 ```
 
 ## Collection and publication
@@ -113,9 +111,7 @@ Then publish and verify the source:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\Deploy-InventoryRunbook.ps1 `
-  -SubscriptionId $SubscriptionId `
-  -ResourceGroupName $ResourceGroupName `
-  -AutomationAccountName $AutomationAccountName
+  -AutomationAccountResourceId $AutomationAccountResourceId
 ```
 
 Run a manual job with the parameters above before enabling a schedule. The deployment script

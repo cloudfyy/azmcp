@@ -33,9 +33,8 @@ $ControlOutputs = az deployment sub show `
   --output json | ConvertFrom-Json
 
 $ControlManagedIdentityObjectId = $ControlOutputs.webAppPrincipalId.value
-$AutomationAccountName = (
-    $ControlOutputs.automationAccountResourceId.value -split '/'
-)[-1]
+$AutomationAccountResourceId = $ControlOutputs.automationAccountResourceId.value
+$AutomationAccountName = ($AutomationAccountResourceId -split '/')[-1]
 $PostgresHost = $ControlOutputs.postgresHost.value
 $PostgresDatabaseName = $ControlOutputs.postgresDatabaseName.value
 $ScannerIdentityName = $AutomationAccountName
@@ -220,9 +219,7 @@ The Runbook must observe both targets before IP/hostname-based preview can resol
 
 ```powershell
 pwsh -NoProfile -File .\scripts\Deploy-InventoryRunbook.ps1 `
-  -SubscriptionId $SubscriptionId `
-  -ResourceGroupName $ResourceGroupName `
-  -AutomationAccountName $AutomationAccountName
+  -AutomationAccountResourceId $AutomationAccountResourceId
 ```
 
 Run the Runbook manually from Azure Automation with:

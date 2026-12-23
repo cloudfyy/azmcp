@@ -3,7 +3,7 @@ targetScope = 'subscription'
 @description('Azure China region for the new control-plane resources.')
 param location string = 'chinanorth3'
 
-@description('Existing resource group that contains the control plane, PostgreSQL, and Automation Account.')
+@description('Existing resource group that contains the control plane and PostgreSQL resources.')
 param resourceGroupName string
 
 @description('Short workload name used to derive resource names.')
@@ -29,19 +29,13 @@ param environmentName string = 'test'
 param appServicePlanSku string = 'B1'
 
 @description('Microsoft Entra tenant ID used to validate MCP access tokens.')
-@minLength(36)
-@maxLength(36)
-param entraTenantId string
+param tenantId string = ''
 
 @description('Application (client) ID of the MCP server app registration.')
-@minLength(36)
-@maxLength(36)
-param entraServerClientId string
+param mcpServerClientId string
 
 @description('PostgreSQL Flexible Server name managed by the control plane.')
-@minLength(3)
-@maxLength(63)
-param postgresServerName string
+param postgresServerName string = ''
 
 @description('PostgreSQL major version.')
 @allowed([
@@ -96,12 +90,9 @@ param postgresStorageTier string = 'P4'
 param postgresBackupRetentionDays int = 7
 
 @description('Microsoft Entra administrator object ID for PostgreSQL.')
-@minLength(36)
-@maxLength(36)
 param postgresEntraAdministratorObjectId string
 
 @description('Microsoft Entra administrator principal name for PostgreSQL.')
-@minLength(3)
 param postgresEntraAdministratorPrincipalName string
 
 @description('Microsoft Entra administrator principal type for PostgreSQL.')
@@ -116,17 +107,19 @@ param postgresEntraAdministratorPrincipalType string = 'User'
 param postgresClientFirewallRuleName string = 'ip2'
 
 @description('Start address of the approved PostgreSQL client firewall range.')
-@minLength(7)
 param postgresClientFirewallStartAddress string
 
 @description('End address of the approved PostgreSQL client firewall range.')
-@minLength(7)
 param postgresClientFirewallEndAddress string
 
-@description('Automation Account name. The deployment reconciles it in place or creates it if absent.')
-@minLength(6)
-@maxLength(50)
-param automationAccountName string
+@description('Use an existing Automation Account. When true, existAutomationAccountId is required and newAutoamtionAccountName must be empty.')
+param userExistsAutomationAccount bool = false
+
+@description('Automation Account name used only when userExistsAutomationAccount is false.')
+param newAutoamtionAccountName string = ''
+
+@description('Existing Automation Account resource ID used only when userExistsAutomationAccount is true.')
+param existAutomationAccountId string = ''
 
 @description('Existing PostgreSQL database that contains inventory and isolation data.')
 param postgresDatabaseName string = 'inventory'
@@ -156,10 +149,9 @@ param notificationRecipientAddresses array = []
 param logAnalyticsWorkspaceResourceId string = ''
 
 @description('Subscription IDs that the Automation scanner may read.')
-@minLength(1)
-param scanSubscriptionIds array
+param scanSubscriptionIds array = []
 
-@description('Scanner Runbook name in the managed Automation Account.')
+@description('Scanner Runbook name in the Automation Account.')
 param scannerRunbookName string = 'ScanAzurePublicInventory'
 
 @description('PowerShell 7.6 runtime environment used by the scanner Runbook. It is created when absent.')
@@ -186,8 +178,81 @@ param scannerScheduleFrequency string = 'Day'
 @maxValue(744)
 param scannerScheduleInterval int = 1
 
+@description('Enable regional VNet integration for the control-plane Web App.')
+param enableControlAppVnetIntegration bool = false
+
+@description('Existing VNet resource ID. Required when control-plane VNet integration is enabled.')
+param controlAppVnetResourceId string = ''
+
+@description('Existing delegated subnet resource ID. Required when control-plane VNet integration is enabled.')
+param controlAppSubnetResourceId string = ''
+
+var normalizedExistAutomationAccountId = toLower(existAutomationAccountId)
+var hasAutomationAccountSubscriptionSegment = startsWith(normalizedExistAutomationAccountId, '/subscriptions/')
+var hasAutomationAccountResourceGroupSegment = contains(normalizedExistAutomationAccountId, '/resourcegroups/')
+var hasAutomationAccountTypeSegment = contains(
+  normalizedExistAutomationAccountId,
+  '/providers/microsoft.automation/automationaccounts/'
+)
+var hasExpectedAutomationAccountSegments = length(split(existAutomationAccountId, '/')) == 9
+var isValidAutomationAccountResourceId = hasAutomationAccountSubscriptionSegment && hasAutomationAccountResourceGroupSegment && hasAutomationAccountTypeSegment && hasExpectedAutomationAccountSegments
+var validatedAutomationAccountResourceId = userExistsAutomationAccount
+  ? empty(existAutomationAccountId)
+      ? fail('existAutomationAccountId is required when userExistsAutomationAccount is true.')
+      : !empty(newAutoamtionAccountName)
+          ? fail('newAutoamtionAccountName must be empty when userExistsAutomationAccount is true.')
+          : isValidAutomationAccountResourceId
+              ? existAutomationAccountId
+              : fail('existAutomationAccountId must be a full Automation Account resource ID.')
+  : !empty(existAutomationAccountId)
+      ? fail('existAutomationAccountId must be empty when userExistsAutomationAccount is false.')
+      : ''
+var resolvedAutomationAccountName = userExistsAutomationAccount
+  ? last(split(validatedAutomationAccountResourceId, '/'))
+  : length(newAutoamtionAccountName) < 6 || length(newAutoamtionAccountName) > 50
+      ? fail('newAutoamtionAccountName must contain 6 to 50 characters when userExistsAutomationAccount is false.')
+      : newAutoamtionAccountName
+var automationAccountSubscriptionId = userExistsAutomationAccount
+  ? split(validatedAutomationAccountResourceId, '/')[2]
+  : subscription().subscriptionId
+var automationAccountResourceGroupName = userExistsAutomationAccount
+  ? split(validatedAutomationAccountResourceId, '/')[4]
+  : controlPlaneGroup.name
+var resolvedAutomationAccountResourceId = userExistsAutomationAccount
+  ? validatedAutomationAccountResourceId
+  : '${controlPlaneGroup.id}/providers/Microsoft.Automation/automationAccounts/${resolvedAutomationAccountName}'
+var validatedTenantId = length(tenantId) == 36
+  ? tenantId
+  : fail('tenantId must be a 36-character Microsoft Entra tenant ID.')
+var validatedPostgresServerName = length(postgresServerName) >= 3 && length(postgresServerName) <= 63
+  ? postgresServerName
+  : fail('postgresServerName must contain 3 to 63 characters.')
+var validatedMcpServerClientId = length(mcpServerClientId) == 36
+  ? mcpServerClientId
+  : fail('mcpServerClientId must be a 36-character application client ID.')
+var validatedPostgresEntraAdministratorObjectId = length(postgresEntraAdministratorObjectId) == 36
+  ? postgresEntraAdministratorObjectId
+  : fail('postgresEntraAdministratorObjectId must be a 36-character Entra object ID.')
+var validatedPostgresEntraAdministratorPrincipalName = length(postgresEntraAdministratorPrincipalName) >= 3
+  ? postgresEntraAdministratorPrincipalName
+  : fail('postgresEntraAdministratorPrincipalName must contain at least 3 characters.')
+var validatedPostgresClientFirewallStartAddress = length(postgresClientFirewallStartAddress) >= 7
+  ? postgresClientFirewallStartAddress
+  : fail('postgresClientFirewallStartAddress must be a valid client firewall address.')
+var validatedPostgresClientFirewallEndAddress = length(postgresClientFirewallEndAddress) >= 7
+  ? postgresClientFirewallEndAddress
+  : fail('postgresClientFirewallEndAddress must be a valid client firewall address.')
+var validatedScanSubscriptionIds = enableScannerSchedule && empty(scanSubscriptionIds)
+  ? fail('scanSubscriptionIds must contain at least one subscription ID when the scanner schedule is enabled.')
+  : scanSubscriptionIds
+
 resource controlPlaneGroup 'Microsoft.Resources/resourceGroups@2022-09-01' existing = {
   name: resourceGroupName
+}
+
+resource existingAutomationAccount 'Microsoft.Automation/automationAccounts@2024-10-23' existing = if (userExistsAutomationAccount) {
+  name: resolvedAutomationAccountName
+  scope: resourceGroup(automationAccountSubscriptionId, automationAccountResourceGroupName)
 }
 
 module postgresql './modules/postgresql.bicep' = {
@@ -195,7 +260,7 @@ module postgresql './modules/postgresql.bicep' = {
   scope: controlPlaneGroup
   params: {
     location: location
-    serverName: postgresServerName
+    serverName: validatedPostgresServerName
     postgresqlVersion: postgresVersion
     skuName: postgresSkuName
     availabilityZone: postgresAvailabilityZone
@@ -203,14 +268,14 @@ module postgresql './modules/postgresql.bicep' = {
     storageIops: postgresStorageIops
     storageTier: postgresStorageTier
     backupRetentionDays: postgresBackupRetentionDays
-    entraTenantId: entraTenantId
-    entraAdministratorObjectId: postgresEntraAdministratorObjectId
-    entraAdministratorPrincipalName: postgresEntraAdministratorPrincipalName
+    tenantId: validatedTenantId
+    entraAdministratorObjectId: validatedPostgresEntraAdministratorObjectId
+    entraAdministratorPrincipalName: validatedPostgresEntraAdministratorPrincipalName
     entraAdministratorPrincipalType: postgresEntraAdministratorPrincipalType
     databaseName: postgresDatabaseName
     clientFirewallRuleName: postgresClientFirewallRuleName
-    clientFirewallStartAddress: postgresClientFirewallStartAddress
-    clientFirewallEndAddress: postgresClientFirewallEndAddress
+    clientFirewallStartAddress: validatedPostgresClientFirewallStartAddress
+    clientFirewallEndAddress: validatedPostgresClientFirewallEndAddress
   }
 }
 
@@ -222,8 +287,11 @@ module controlApp './modules/control-app-service.bicep' = {
     workloadName: workloadName
     environmentName: environmentName
     appServicePlanSku: appServicePlanSku
-    entraTenantId: entraTenantId
-    entraServerClientId: entraServerClientId
+    enableVnetIntegration: enableControlAppVnetIntegration
+    vnetResourceId: controlAppVnetResourceId
+    subnetResourceId: controlAppSubnetResourceId
+    tenantId: validatedTenantId
+    mcpServerClientId: validatedMcpServerClientId
     postgresHost: postgresql.outputs.fullyQualifiedDomainName
     postgresDatabaseName: postgresDatabaseName
     postgresPrincipalName: postgresPrincipalName
@@ -232,7 +300,7 @@ module controlApp './modules/control-app-service.bicep' = {
     protectedResourceIds: concat(
       [
         postgresql.outputs.serverResourceId
-        inventoryScanner.outputs.accountResourceId
+        resolvedAutomationAccountResourceId
       ],
       additionalProtectedResourceIds
     )
@@ -243,18 +311,30 @@ module controlApp './modules/control-app-service.bicep' = {
   }
 }
 
-module inventoryScanner './modules/automation-scanner.bicep' = {
-  name: 'azmcp-inventory-scanner'
+module managedAutomationAccount './modules/automation-account.bicep' = if (!userExistsAutomationAccount) {
+  name: 'azmcp-automation-account'
   scope: controlPlaneGroup
   params: {
     location: location
-    automationAccountName: automationAccountName
+    automationAccountName: resolvedAutomationAccountName
+  }
+}
+
+module inventoryScanner './modules/automation-scanner.bicep' = {
+  name: 'azmcp-inventory-scanner'
+  scope: resourceGroup(automationAccountSubscriptionId, automationAccountResourceGroupName)
+  dependsOn: [
+    managedAutomationAccount
+  ]
+  params: {
+    location: existingAutomationAccount.?location ?? location
+    automationAccountName: resolvedAutomationAccountName
     runbookName: scannerRunbookName
     runtimeEnvironmentName: scannerRuntimeEnvironmentName
-    subscriptionIds: scanSubscriptionIds
+    subscriptionIds: validatedScanSubscriptionIds
     postgresHost: postgresql.outputs.fullyQualifiedDomainName
     postgresDatabase: postgresDatabaseName
-    identityName: empty(scannerPostgresPrincipalName) ? automationAccountName : scannerPostgresPrincipalName
+    identityName: empty(scannerPostgresPrincipalName) ? resolvedAutomationAccountName : scannerPostgresPrincipalName
     enableSchedule: enableScannerSchedule
     scheduleStartTime: scannerScheduleStartTime
     scheduleFrequency: scannerScheduleFrequency
@@ -263,8 +343,8 @@ module inventoryScanner './modules/automation-scanner.bicep' = {
 }
 
 module scannerReaderAssignments './modules/subscription-reader.bicep' = [
-  for scanSubscriptionId in scanSubscriptionIds: {
-    name: 'azmcp-inventory-reader-${uniqueString(scanSubscriptionId, automationAccountName)}'
+  for scanSubscriptionId in validatedScanSubscriptionIds: {
+    name: 'azmcp-inventory-reader-${uniqueString(scanSubscriptionId, resolvedAutomationAccountName)}'
     scope: subscription(scanSubscriptionId)
     params: {
       principalId: inventoryScanner.outputs.identityPrincipalId
@@ -289,7 +369,7 @@ output postgresHost string = postgresql.outputs.fullyQualifiedDomainName
 output postgresDatabaseResourceId string = postgresql.outputs.databaseResourceId
 output postgresDatabaseName string = postgresql.outputs.databaseName
 output postgresPrincipalName string = controlApp.outputs.postgresPrincipalName
-output automationAccountResourceId string = inventoryScanner.outputs.accountResourceId
+output automationAccountResourceId string = resolvedAutomationAccountResourceId
 output scannerRunbookName string = scannerRunbookName
 output scannerIdentityPrincipalId string = inventoryScanner.outputs.identityPrincipalId
 output scannerScheduleName string = inventoryScanner.outputs.scheduleName

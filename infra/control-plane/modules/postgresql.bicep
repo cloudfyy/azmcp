@@ -59,7 +59,7 @@ param storageTier string
 param backupRetentionDays int
 
 @description('Microsoft Entra tenant ID for PostgreSQL authentication.')
-param entraTenantId string
+param tenantId string
 
 @description('Microsoft Entra administrator object ID.')
 param entraAdministratorObjectId string
@@ -100,7 +100,7 @@ resource postgresServer 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' =
     authConfig: {
       activeDirectoryAuth: 'Enabled'
       passwordAuth: 'Disabled'
-      tenantId: entraTenantId
+      tenantId: tenantId
     }
     backup: {
       backupRetentionDays: backupRetentionDays
@@ -141,7 +141,7 @@ resource entraAdministrator 'Microsoft.DBforPostgreSQL/flexibleServers/administr
   properties: {
     principalName: entraAdministratorPrincipalName
     principalType: entraAdministratorPrincipalType
-    tenantId: entraTenantId
+    tenantId: tenantId
   }
 }
 

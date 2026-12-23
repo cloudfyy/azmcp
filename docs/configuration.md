@@ -213,12 +213,12 @@ machine name, IP address, or caller-supplied header cannot securely provide user
 For Azure China, create or reconcile the server registration idempotently with:
 
 ```powershell
-& .\scripts\Configure-McpEntraServerApp.ps1 -SetEnvironmentVariable
+& .\scripts\Configure-McpEntraServerApp.ps1
 ```
 
 The script preserves unrelated scopes and roles, renames the legacy `Mcp.Tools.ReadWrite`
-scope and `Mcp.Tools.ReadWrite.All` role while preserving their IDs, and sets
-`AZMCP_ENTRA_SERVER_CLIENT_ID` for the Bicep deployment in the current PowerShell process.
+scope and `Mcp.Tools.ReadWrite.All` role while preserving their IDs. Set the returned Client ID as
+`mcpServerClientId` in the control-plane Bicep parameters before deployment.
 After running it, update delegated clients to request `Mcp.Tools.Basic`, then obtain a fresh token.
 Grant consent again for the renamed delegated scope. Service principals retain their role
 assignment when the script can preserve the existing role ID; obtain a fresh token after

@@ -4,8 +4,11 @@ param location string
 param workloadName string
 param environmentName string
 param appServicePlanSku string
-param entraTenantId string
-param entraServerClientId string
+param enableVnetIntegration bool
+param vnetResourceId string
+param subnetResourceId string
+param tenantId string
+param mcpServerClientId string
 param postgresHost string
 param postgresDatabaseName string
 param postgresPrincipalName string
@@ -34,6 +37,20 @@ var notificationRecipientSettings = toObject(
   index => 'Isolation__Notification__RecipientAddresses__${index}',
   index => notificationRecipientAddresses[index]
 )
+var validatedVnetResourceId = enableVnetIntegration
+  ? empty(vnetResourceId)
+      ? fail('vnetResourceId is required when control plane VNet integration is enabled.')
+      : !contains(toLower(vnetResourceId), '/providers/microsoft.network/virtualnetworks/')
+          ? fail('vnetResourceId must reference a Microsoft.Network/virtualNetworks resource.')
+          : vnetResourceId
+  : ''
+var validatedSubnetResourceId = enableVnetIntegration
+  ? empty(subnetResourceId)
+      ? fail('subnetResourceId is required when control plane VNet integration is enabled.')
+      : !startsWith(toLower(subnetResourceId), '${toLower(validatedVnetResourceId)}/subnets/')
+          ? fail('subnetResourceId must identify a subnet in vnetResourceId.')
+          : subnetResourceId
+  : ''
 // Avoid having ARM interpret the leading bracket as a deployment expression.
 #disable-next-line prefer-interpolation
 var notificationSubjectPrefix = concat('[', 'Emergency Isolation]')
@@ -44,8 +61,8 @@ var baseAppSettings = {
   AzureAuth__Cloud: 'AzureChina'
   AzureAuth__Strategy: 'HostingEnvironmentIdentity'
   AzureAuth__ManagedIdentityClientId: ''
-  Entra__TenantId: entraTenantId
-  Entra__ClientId: entraServerClientId
+  Entra__TenantId: tenantId
+  Entra__ClientId: mcpServerClientId
   Mcp__Resource: 'https://${webApp.properties.defaultHostName}/mcp'
   Isolation__Enabled: string(isolationEnabled)
   Isolation__PostgresHost: postgresHost
@@ -112,6 +129,7 @@ resource webApp 'Microsoft.Web/sites@2024-11-01' = {
     httpsOnly: true
     publicNetworkAccess: 'Enabled'
     serverFarmId: appServicePlan.id
+    virtualNetworkSubnetId: enableVnetIntegration ? validatedSubnetResourceId : null
     siteConfig: {
       alwaysOn: true
       ftpsState: 'Disabled'

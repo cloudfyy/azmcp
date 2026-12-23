@@ -19,18 +19,20 @@ $PostgresAdminObjectId = '<postgres-entra-admin-object-id>'
 $PostgresAdminPrincipalName = '<postgres-entra-admin-principal-name>'
 $PostgresClientFirewallStart = '<client-firewall-start-ip>'
 $PostgresClientFirewallEnd = '<client-firewall-end-ip>'
+$McpServerClientId = '<server-application-client-id>'
 $PublishPath = '.\.work\publish'
 $ZipPath = '.\.work\azmcp-appservice.zip'
 
 az cloud set --name AzureChinaCloud
 az login --tenant $TenantId
 az account set --subscription $SubscriptionId
-
-$env:AZMCP_POSTGRES_ENTRA_ADMIN_OBJECT_ID = $PostgresAdminObjectId
-$env:AZMCP_POSTGRES_ENTRA_ADMIN_PRINCIPAL_NAME = $PostgresAdminPrincipalName
-$env:AZMCP_POSTGRES_CLIENT_FIREWALL_START = $PostgresClientFirewallStart
-$env:AZMCP_POSTGRES_CLIENT_FIREWALL_END = $PostgresClientFirewallEnd
 ```
+
+Fill these values into the corresponding empty entries in
+[`main.bicepparam`](../infra/control-plane/main.bicepparam), or provide them as explicit
+`--parameters` overrides during deployment. The `mcpServerClientId` comes from the server Entra
+application, while the PostgreSQL values identify the selected Entra administrator and approved
+client firewall range.
 
 Keep this PowerShell session open. Later sections use variables derived from the deployed control
 plane outputs.
@@ -42,23 +44,48 @@ plane outputs.
 - HTTPS-only and Always On settings for the PostgreSQL background worker;
 - the `/health` health check;
 - disabled FTP and SCM basic publishing credentials;
+- optional regional VNet integration to an existing delegated subnet;
 - the PostgreSQL Flexible Server, configured application database, Microsoft Entra administrator, and
   firewall rules using the existing server configuration;
 - all MCP, Entra, PostgreSQL, isolation, and optional notification app settings;
 - optional Web App diagnostics to an existing Log Analytics workspace;
 - no App Service isolation role definition or target role assignments; those are governed
   separately so application deployment cannot grant organization-wide access;
-- an Automation Account with system-assigned identity, secure networking/local-auth settings, the
-  PowerShell 7.6 runtime environment, inventory Scanner Runbook shell, and optional recurring
-  schedule;
+- an optional Automation Account with system-assigned identity, secure networking/local-auth
+  settings, plus the PowerShell 7.6 runtime environment, inventory Scanner Runbook shell, and
+  optional recurring schedule;
 - Reader role assignments for the Automation identity on each configured scan subscription.
 
-The template manages the PostgreSQL server and Automation Account named in
-[`main.bicepparam`](../infra/control-plane/main.bicepparam). If the Automation Account is absent,
-the deployment creates the account, system-assigned identity, PowerShell 7.6 runtime environment,
-and Runbook shell. If it already exists, ARM reconciles the same Resource ID rather than creating
-a duplicate. Confirm that the initialized variables match those parameter values before
-deployment.
+The template manages the PostgreSQL server named in
+[`main.bicepparam`](../infra/control-plane/main.bicepparam). For Automation, choose one mode:
+
+- Set `userExistsAutomationAccount=false`, leave `existAutomationAccountId` empty, and provide
+  `newAutoamtionAccountName`. The deployment creates the Automation Account with a system-assigned
+  identity and secure account settings.
+- Set `userExistsAutomationAccount=true`, leave `newAutoamtionAccountName` empty, and set
+  `existAutomationAccountId` to the full ID of an existing Automation Account. The account
+  resource is not created or modified. The template still reconciles the Runbook child resources
+  and Reader assignments for the account's system-assigned identity.
+
+The template rejects configurations that provide `newAutoamtionAccountName` and
+`existAutomationAccountId` together, or that provide neither field required by the selected mode.
+
+An existing Automation Account can be in another subscription or resource group. The deployment
+identity must have permissions to read the account and deploy its child resources there, and the
+account must already have a system-assigned identity. The Runbook upload commands below use the
+resource ID directly.
+
+Regional VNet integration is disabled by default. To enable it, set all three parameters together:
+
+```bicep
+param enableControlAppVnetIntegration = true
+param controlAppVnetResourceId = '/subscriptions/<subscription-id>/resourceGroups/<network-rg>/providers/Microsoft.Network/virtualNetworks/<vnet-name>'
+param controlAppSubnetResourceId = '/subscriptions/<subscription-id>/resourceGroups/<network-rg>/providers/Microsoft.Network/virtualNetworks/<vnet-name>/subnets/<subnet-name>'
+```
+
+The subnet must already be prepared for App Service regional VNet integration. The template fails
+deployment when either ID is omitted or the subnet does not belong to the supplied VNet. Leaving
+the switch disabled leaves Web App VNet integration unset.
 
 The PostgreSQL configuration in the unified parameter file reproduces the existing service:
 PostgreSQL 16, `Standard_B1ms`, 32 GB Premium SSD/P4, 120 IOPS, zone 1, no high availability,
@@ -87,23 +114,22 @@ from the Azure subscription permissions required to deploy the Bicep template.
 Create or reconcile the single-tenant MCP server app registration with the repository script.
 The script preserves unrelated scopes and roles, exposes the scopes required by delegated callers,
 defines the two application roles, requests v2 access tokens, creates the enterprise application,
-and sets `AZMCP_ENTRA_SERVER_CLIENT_ID` in the current PowerShell process.
+and returns the server application details.
 
 ```powershell
-& .\scripts\Configure-McpEntraServerApp.ps1 -SetEnvironmentVariable
+& .\scripts\Configure-McpEntraServerApp.ps1
 ```
 
 To manage an existing registration explicitly, pass its client ID:
 
 ```powershell
 & .\scripts\Configure-McpEntraServerApp.ps1 `
-  -ApplicationId '<server-application-client-id>' `
-  -SetEnvironmentVariable
+  -ApplicationId '<server-application-client-id>'
 ```
 
 The result contains the Client ID, object ID, tenant ID, service-principal object ID, identifier
-URI, delegated scopes, and application roles. The Client ID is not a secret; it is read by the
-Bicep parameter file through `AZMCP_ENTRA_SERVER_CLIENT_ID`.
+URI, delegated scopes, and application roles. The Client ID is not a secret. Set it as
+`mcpServerClientId` in the Bicep parameter file or pass it explicitly during deployment.
 
 The Entra app must expose the scopes and role described in
 [the isolation guide](isolation-mcp.md#entra-permissions). Its Application ID URI is
@@ -154,9 +180,10 @@ az deployment sub create `
   --parameters .\infra\control-plane\main.bicepparam
 ```
 
-The deployment reconciles the existing PostgreSQL service, creates/reconciles App Service and
-Automation resources, and configures all three. It does not publish application code, upload the
-Runbook body, or create PostgreSQL database roles/grants.
+The deployment reconciles the existing PostgreSQL service and App Service, creates the Automation
+Account only when no existing resource ID is supplied, and configures the Runbook child resources.
+It does not publish application code, upload the Runbook body, or create PostgreSQL database
+roles/grants.
 
 Capture the deployment outputs for all later commands:
 
@@ -172,7 +199,8 @@ $ControlHostName = $ControlOutputs.webAppHostName.value
 $ControlPostgresPrincipalName = $ControlOutputs.postgresPrincipalName.value
 $ControlManagedIdentityObjectId = $ControlOutputs.webAppPrincipalId.value
 $PostgresDatabaseName = $ControlOutputs.postgresDatabaseName.value
-$AutomationAccountName = ($ControlOutputs.automationAccountResourceId.value -split '/')[-1]
+$AutomationAccountResourceId = $ControlOutputs.automationAccountResourceId.value
+$AutomationAccountName = ($AutomationAccountResourceId -split '/')[-1]
 ```
 
 ## Deployment and worker sequence
@@ -627,9 +655,7 @@ The infrastructure deployment creates the Runbook shell, but its content is uplo
 
 ```powershell
 pwsh -NoProfile -File .\scripts\Deploy-InventoryRunbook.ps1 `
-  -SubscriptionId $SubscriptionId `
-  -ResourceGroupName $ResourceGroupName `
-  -AutomationAccountName $AutomationAccountName
+  -AutomationAccountResourceId $AutomationAccountResourceId
 ```
 
 `enableScannerSchedule` remains false in the parameter file. Run a manual job and verify inventory

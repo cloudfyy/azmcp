@@ -1,13 +1,15 @@
 #Requires -Version 7
 
-[CmdletBinding(SupportsShouldProcess)]
+[CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Components')]
 param(
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, ParameterSetName = 'Components')]
     [guid] $SubscriptionId,
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, ParameterSetName = 'Components')]
     [string] $ResourceGroupName,
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, ParameterSetName = 'Components')]
     [string] $AutomationAccountName,
+    [Parameter(Mandatory, ParameterSetName = 'ResourceId')]
+    [string] $AutomationAccountResourceId,
     [string] $RunbookName = 'ScanAzurePublicInventory',
     [string] $SourcePath = (Join-Path $PSScriptRoot '..\runbooks\Scan-AzurePublicInventory.ps1'),
     [string] $ArmEndpoint = 'https://management.chinacloudapi.cn/'
@@ -15,6 +17,21 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+if ($PSCmdlet.ParameterSetName -eq 'ResourceId') {
+    $accountMatch = [regex]::Match(
+        $AutomationAccountResourceId.TrimEnd('/'),
+        '^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.Automation/automationAccounts/([^/]+)$',
+        [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    )
+    if (-not $accountMatch.Success) {
+        throw 'AutomationAccountResourceId must be a full Automation Account resource ID.'
+    }
+
+    $SubscriptionId = [guid] $accountMatch.Groups[1].Value
+    $ResourceGroupName = $accountMatch.Groups[2].Value
+    $AutomationAccountName = $accountMatch.Groups[3].Value
+}
 
 if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
     throw "Runbook source was not found: $SourcePath"
@@ -32,8 +49,13 @@ if ($LASTEXITCODE -ne 0 -or -not $armToken) {
     throw 'Unable to obtain an ARM access token from the active Azure CLI login.'
 }
 
-$accountId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/" +
-    "Microsoft.Automation/automationAccounts/$AutomationAccountName"
+$accountId = if ($PSCmdlet.ParameterSetName -eq 'ResourceId') {
+    $AutomationAccountResourceId.TrimEnd('/')
+}
+else {
+    "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/" +
+        "Microsoft.Automation/automationAccounts/$AutomationAccountName"
+}
 $runbookUri = $ArmEndpoint.TrimEnd('/') + $accountId + "/runbooks/$RunbookName"
 $headers = @{ Authorization = "Bearer $armToken" }
 
