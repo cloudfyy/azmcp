@@ -1,6 +1,6 @@
 using './mg.bicep'
 
-param managementGroupId = readEnvironmentVariable('AZMCP_WORKLOADS_MANAGEMENT_GROUP_ID')
-param roleDefinitionId = readEnvironmentVariable('AZMCP_ISOLATION_ROLE_DEFINITION_ID')
-param principalId = readEnvironmentVariable('AZMCP_ISOLATION_PRINCIPAL_ID')
+param managementGroupId = '' // ID of the management group to deploy the assignment to.
+param roleDefinitionId = ''
+param principalId = '' // Microsoft Entra object ID of the dedicated isolation worker managed identity or service principal.
 param assignmentDescription = 'Grants the dedicated azmcp isolation identity access below the approved workload management group.'

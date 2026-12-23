@@ -50,12 +50,12 @@ From the repository root:
 
 ```powershell
 az bicep build `
-  --file .\infra\appservice-target\main.bicep `
+  --file .\infra\tests\appservice-target\main.bicep `
   --stdout `
   --only-show-errors
 
 az bicep build `
-  --file .\infra\function-target\main.bicep `
+  --file .\infra\tests\function-target\main.bicep `
   --stdout `
   --only-show-errors
 ```
@@ -66,14 +66,14 @@ Review both changes before deployment:
 az deployment group what-if `
   --subscription $SubscriptionId `
   --resource-group $ResourceGroupName `
-  --template-file .\infra\appservice-target\main.bicep `
-  --parameters .\infra\appservice-target\main.bicepparam
+  --template-file .\infra\tests\appservice-target\main.bicep `
+  --parameters .\infra\tests\appservice-target\main.bicepparam
 
 az deployment group what-if `
   --subscription $SubscriptionId `
   --resource-group $ResourceGroupName `
-  --template-file .\infra\function-target\main.bicep `
-  --parameters .\infra\function-target\main.bicepparam
+  --template-file .\infra\tests\function-target\main.bicep `
+  --parameters .\infra\tests\function-target\main.bicepparam
 ```
 
 Both parameter files currently use the same `isolationlab` workload base:
@@ -93,8 +93,8 @@ az deployment group create `
   --subscription $SubscriptionId `
   --resource-group $ResourceGroupName `
   --name $WebTargetDeploymentName `
-  --template-file .\infra\appservice-target\main.bicep `
-  --parameters .\infra\appservice-target\main.bicepparam
+  --template-file .\infra\tests\appservice-target\main.bicep `
+  --parameters .\infra\tests\appservice-target\main.bicepparam
 ```
 
 Capture the output:
@@ -138,8 +138,8 @@ az deployment group create `
   --subscription $SubscriptionId `
   --resource-group $ResourceGroupName `
   --name $FunctionTargetDeploymentName `
-  --template-file .\infra\function-target\main.bicep `
-  --parameters .\infra\function-target\main.bicepparam
+  --template-file .\infra\tests\function-target\main.bicep `
+  --parameters .\infra\tests\function-target\main.bicepparam
 ```
 
 Capture the output:

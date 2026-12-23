@@ -14,7 +14,7 @@ src/Azmcp.Server
   Services           Isolation orchestration, ARM, PostgreSQL, and Serilog sinks
   web.config         App Service startup through the shared .NET runtime
 infra/postgres       Isolation-operation and service-log schema migration
-runbooks             Azure public-inventory scanner
+infra/runbooks       Azure public-inventory scanner
 tests                HTTP protocol, safety, logging, and inventory-runbook tests
 ```
 

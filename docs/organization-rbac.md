@@ -76,21 +76,23 @@ old permissions.
 Review and deploy the separate assignment:
 
 ```powershell
-$env:AZMCP_WORKLOADS_MANAGEMENT_GROUP_ID = $ManagementGroupId
-$env:AZMCP_ISOLATION_ROLE_DEFINITION_ID = $RoleDefinitionId
-$env:AZMCP_ISOLATION_PRINCIPAL_ID = $IsolationWorkerPrincipalId
+$AssignmentParameters = @(
+  "managementGroupId=$ManagementGroupId"
+  "roleDefinitionId=$RoleDefinitionId"
+  "principalId=$IsolationWorkerPrincipalId"
+)
 
 az deployment mg what-if `
   --management-group-id $ManagementGroupId --location $DeploymentLocation `
   --name $AssignmentName `
   --template-file .\infra\authorization\assignments\mg.bicep `
-  --parameters .\infra\authorization\assignments\mg.bicepparam
+  --parameters .\infra\authorization\assignments\mg.bicepparam $AssignmentParameters
 
 az deployment mg create `
   --management-group-id $ManagementGroupId --location $DeploymentLocation `
   --name $AssignmentName `
   --template-file .\infra\authorization\assignments\mg.bicep `
-  --parameters .\infra\authorization\assignments\mg.bicepparam
+  --parameters .\infra\authorization\assignments\mg.bicepparam $AssignmentParameters
 ```
 
 The assignment template rejects a management-group mismatch and Tenant Root. Before creation,

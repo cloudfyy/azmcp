@@ -15,12 +15,13 @@ azmcp/
 │  ├─ Program.cs                      # 进程入口
 │  ├─ appsettings.json                # 安全默认配置
 │  └─ web.config                      # Windows App Service out-of-process 启动
-├─ runbooks/
-│  └─ Scan-AzurePublicInventory.ps1   # 资产发现与完整库存发布
 ├─ infra/
 │  ├─ control-plane/                  # 控制面订阅级 Bicep 与模块
-│  ├─ appservice-target/              # Web App 测试目标
-│  ├─ function-target/                # Function App 测试目标
+│  ├─ tests/
+│  │  ├─ appservice-target/           # Web App 测试目标
+│  │  └─ function-target/             # Function App 测试目标
+│  ├─ runbooks/                       # 自动化库存扫描 Runbook
+│  │  └─ Scan-AzurePublicInventory.ps1 # 资产发现与完整库存发布
 │  └─ postgres/                       # 隔离、Worker、通知和直连 ID 迁移
 ├─ scripts/
 │  ├─ Configure-McpEntraServerApp.ps1 # Entra 服务端应用配置
@@ -129,7 +130,7 @@ Serilog 先写 stderr；启用 PostgreSQL 日志时：
 
 ## 库存 Runbook 结构
 
-[`Scan-AzurePublicInventory.ps1`](../../runbooks/Scan-AzurePublicInventory.ps1) 是独立的
+[`Scan-AzurePublicInventory.ps1`](../../infra/runbooks/Scan-AzurePublicInventory.ps1) 是独立的
 PowerShell 7.6 工作负载，主要阶段为：
 
 ```mermaid

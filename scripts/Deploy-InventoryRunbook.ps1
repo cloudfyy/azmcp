@@ -11,7 +11,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'ResourceId')]
     [string] $AutomationAccountResourceId,
     [string] $RunbookName = 'ScanAzurePublicInventory',
-    [string] $SourcePath = (Join-Path $PSScriptRoot '..\runbooks\Scan-AzurePublicInventory.ps1'),
+    [string] $SourcePath = (Join-Path $PSScriptRoot '..\infra\runbooks\Scan-AzurePublicInventory.ps1'),
     [string] $ArmEndpoint = 'https://management.chinacloudapi.cn/'
 )
 

@@ -1,6 +1,6 @@
 # Azure public inventory Runbook
 
-[`Scan-AzurePublicInventory.ps1`](../runbooks/Scan-AzurePublicInventory.ps1) performs read-only
+[`Scan-AzurePublicInventory.ps1`](../infra/runbooks/Scan-AzurePublicInventory.ps1) performs read-only
 Azure discovery and publishes the result to PostgreSQL from one Azure Automation PowerShell job.
 It currently targets Azure China and uses an Automation system-assigned managed identity.
 
@@ -131,7 +131,7 @@ pwsh -NoProfile -File .\tests\inventory-runbook.Tests.ps1
 Display the built-in parameter and usage help with:
 
 ```powershell
-Get-Help .\runbooks\Scan-AzurePublicInventory.ps1 -Full
+Get-Help .\infra\runbooks\Scan-AzurePublicInventory.ps1 -Full
 ```
 
 The live Azure China test validated:

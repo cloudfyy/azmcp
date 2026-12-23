@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$runbook = Join-Path $root 'runbooks\Scan-AzurePublicInventory.ps1'
+$runbook = Join-Path $root 'infra\runbooks\Scan-AzurePublicInventory.ps1'
 $deployScript = Join-Path $root 'scripts\Deploy-InventoryRunbook.ps1'
 $bicep = Join-Path $root 'infra\control-plane\main.bicep'
 $inventorySchema = Join-Path $root 'infra\postgres\000-inventory-schema.sql'
