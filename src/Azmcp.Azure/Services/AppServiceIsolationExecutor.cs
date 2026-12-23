@@ -11,18 +11,27 @@ public sealed class AppServiceIsolationExecutor(
     IArmResourceClient armClient,
     IsolationSettings settings) : IAppServiceIsolationExecutor
 {
-    public async Task<AppServiceBaseline> ReadBaselineAsync(
+    public Task<AppServiceBaseline> ReadBaselineAsync(
         string resourceId,
+        CancellationToken cancellationToken) =>
+        ReadBaselineAsync(resourceId, isPreview: false, cancellationToken);
+
+    public Task<AppServiceBaseline> ReadPreviewBaselineAsync(
+        string resourceId,
+        CancellationToken cancellationToken) =>
+        ReadBaselineAsync(resourceId, isPreview: true, cancellationToken);
+
+    private async Task<AppServiceBaseline> ReadBaselineAsync(
+        string resourceId,
+        bool isPreview,
         CancellationToken cancellationToken)
     {
         EnsureWebSiteResourceId(resourceId);
-        using var response = await armClient.SendAsync(
-            HttpMethod.Get,
+        using var response = await armClient.ReadAsync(
             resourceId,
             settings.ArmApiVersion,
             "read App Service state",
-            null,
-            null,
+            isPreview,
             cancellationToken);
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);

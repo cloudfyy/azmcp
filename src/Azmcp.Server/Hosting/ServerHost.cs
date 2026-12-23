@@ -191,8 +191,7 @@ public static class ServerHost
         services.AddSingleton<McpToolRouter>();
         services.AddSingleton<IConfigureOptions<McpServerOptions>, McpServerOptionsSetup>();
         services.AddHttpContextAccessor();
-        services.AddHttpClient("arm").ConfigurePrimaryHttpMessageHandler(
-            static () => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddArmHttpClients();
         services.AddHttpClient("graph").ConfigurePrimaryHttpMessageHandler(
             static () => new HttpClientHandler { AllowAutoRedirect = false });
         ConfigureLogging(logging, configuration, cloud, logQueue);

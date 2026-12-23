@@ -9,6 +9,11 @@ public interface IVirtualMachineIsolationExecutor
         Guid operationId,
         CancellationToken cancellationToken);
 
+    Task<VirtualMachineBaseline> ReadPreviewBaselineAsync(
+        string resourceId,
+        Guid operationId,
+        CancellationToken cancellationToken);
+
     Task ApplyIsolationAsync(
         VirtualMachineBaseline baseline,
         CancellationToken cancellationToken);

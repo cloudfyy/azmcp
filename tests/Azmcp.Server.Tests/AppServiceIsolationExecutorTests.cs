@@ -17,7 +17,7 @@ public sealed class AppServiceIsolationExecutorTests
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test";
 
     [Fact]
-    public async Task ReadUsesChinaArmScopeAndCapturesBaseline()
+    public async Task PreviewUsesChinaArmScopeAndCapturesBaseline()
     {
         var scopes = new List<string>();
         using var handler = new StubHttpMessageHandler((request, _) =>
@@ -32,9 +32,9 @@ public sealed class AppServiceIsolationExecutorTests
             return Task.FromResult(response);
         });
         using var client = new HttpClient(handler);
-        var executor = CreateExecutor(client, scopes);
+        var executor = CreateExecutor(client, scopes, isPreview: true);
 
-        var baseline = await executor.ReadBaselineAsync(
+        var baseline = await executor.ReadPreviewBaselineAsync(
             ResourceId,
             TestContext.Current.CancellationToken);
 
@@ -266,14 +266,15 @@ public sealed class AppServiceIsolationExecutorTests
     private static AppServiceIsolationExecutor CreateExecutor(
         HttpClient client,
         List<string>? scopes = null,
-        string[]? protectedResourceIds = null)
+        string[]? protectedResourceIds = null,
+        bool isPreview = false)
     {
         var provider = Substitute.For<IAzureTokenCredentialProvider>();
         provider.GetCredentialAsync(Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<TokenCredential>(
                 new TestTokenCredential(context => scopes?.AddRange(context.Scopes))));
         var factory = Substitute.For<IHttpClientFactory>();
-        factory.CreateClient("arm").Returns(client);
+        factory.CreateClient(isPreview ? ArmHttpClients.PreviewName : ArmHttpClients.DefaultName).Returns(client);
         var cloud = AzureCloudSettings.Load(new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {

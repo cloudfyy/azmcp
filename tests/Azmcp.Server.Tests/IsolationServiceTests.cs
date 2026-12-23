@@ -43,7 +43,7 @@ public sealed class IsolationServiceTests
         Assert.Equal("needs-selection", result.Status);
         Assert.Equal(2, result.Candidates.Length);
         await executor.DidNotReceiveWithAnyArgs()
-            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+            .ReadPreviewBaselineAsync(null!, TestContext.Current.CancellationToken);
         await repository.DidNotReceiveWithAnyArgs()
             .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
     }
@@ -60,7 +60,7 @@ public sealed class IsolationServiceTests
 
         Assert.Equal(409, error.Status);
         await executor.DidNotReceiveWithAnyArgs()
-            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+            .ReadPreviewBaselineAsync(null!, TestContext.Current.CancellationToken);
         await repository.DidNotReceiveWithAnyArgs()
             .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
     }
@@ -71,7 +71,7 @@ public sealed class IsolationServiceTests
         var (service, repository, executor) = CreateService();
         repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
             .Returns(Lookup(FirstResourceId));
-        executor.ReadBaselineAsync(
+        executor.ReadPreviewBaselineAsync(
                 Arg.Is<string>(id => id == FirstResourceId.ToLowerInvariant()),
                 Arg.Any<CancellationToken>())
             .Returns(Baseline("Disabled"));
@@ -96,7 +96,7 @@ public sealed class IsolationServiceTests
         var (service, repository, executor) = CreateService();
         repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
             .Returns(Lookup(FirstResourceId));
-        executor.ReadBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
+        executor.ReadPreviewBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
             .Returns(Baseline(publicNetworkAccess) with { IsAppServiceEnvironment = true });
 
         var error = await Assert.ThrowsAsync<ToolInputException>(() =>
@@ -117,7 +117,7 @@ public sealed class IsolationServiceTests
         var (service, repository, executor) = CreateService();
         repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
             .Returns(Lookup(FirstResourceId));
-        executor.ReadBaselineAsync(
+        executor.ReadPreviewBaselineAsync(
                 Arg.Is<string>(id => id == FirstResourceId.ToLowerInvariant()),
                 Arg.Any<CancellationToken>())
             .Returns(Baseline() with { ETag = null });
@@ -145,7 +145,7 @@ public sealed class IsolationServiceTests
 
         Assert.Equal(403, error.Status);
         await executor.DidNotReceiveWithAnyArgs()
-            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+            .ReadPreviewBaselineAsync(null!, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -154,7 +154,7 @@ public sealed class IsolationServiceTests
         var (service, repository, executor) = CreateService();
         repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
             .Returns(Lookup(FirstResourceId));
-        executor.ReadBaselineAsync(
+        executor.ReadPreviewBaselineAsync(
                 Arg.Is<string>(id => id == FirstResourceId.ToLowerInvariant()),
                 Arg.Any<CancellationToken>())
             .Returns(Baseline());
@@ -183,7 +183,7 @@ public sealed class IsolationServiceTests
     public async Task DirectResourceIdPreviewUsesArmWithoutInventoryAndPersistsApprovalPlan()
     {
         var (service, repository, executor) = CreateService();
-        executor.ReadBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
+        executor.ReadPreviewBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
             .Returns(Baseline());
         IsolationOperation? stored = null;
         repository.CreatePreviewAsync(
@@ -233,9 +233,9 @@ public sealed class IsolationServiceTests
 
         Assert.Equal(400, error.Status);
         await executor.DidNotReceiveWithAnyArgs()
-            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+            .ReadPreviewBaselineAsync(null!, TestContext.Current.CancellationToken);
         await virtualMachineExecutor.DidNotReceiveWithAnyArgs()
-            .ReadBaselineAsync(null!, Guid.Empty, TestContext.Current.CancellationToken);
+            .ReadPreviewBaselineAsync(null!, Guid.Empty, TestContext.Current.CancellationToken);
         await repository.DidNotReceiveWithAnyArgs()
             .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
     }
@@ -259,7 +259,7 @@ public sealed class IsolationServiceTests
             result.Candidates,
             candidate => AzureResourceId.TryValidateVirtualMachine(candidate.ResourceId));
         await executor.DidNotReceiveWithAnyArgs()
-            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+            .ReadPreviewBaselineAsync(null!, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -296,7 +296,7 @@ public sealed class IsolationServiceTests
                 TestContext.Current.CancellationToken));
 
         Assert.Equal(403, error.Status);
-        await executor.DidNotReceiveWithAnyArgs().ReadBaselineAsync(null!, CancellationToken.None);
+        await executor.DidNotReceiveWithAnyArgs().ReadPreviewBaselineAsync(null!, CancellationToken.None);
         await repository.DidNotReceiveWithAnyArgs().CreatePreviewAsync(null!, CancellationToken.None);
     }
 
@@ -304,7 +304,7 @@ public sealed class IsolationServiceTests
     public async Task DirectResourceIdDoesNotCreatePlanWhenArmReadFails()
     {
         var (service, repository, executor) = CreateService();
-        executor.ReadBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
+        executor.ReadPreviewBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new ArmRequestException(404, "read"));
 
         await Assert.ThrowsAsync<ArmRequestException>(() =>
@@ -320,7 +320,7 @@ public sealed class IsolationServiceTests
     public async Task DirectResourceIdDoesNotCreatePlanForMismatchedArmResource()
     {
         var (service, repository, executor) = CreateService();
-        executor.ReadBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
+        executor.ReadPreviewBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
             .Returns(Baseline(resourceId: SecondResourceId));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -352,7 +352,7 @@ public sealed class IsolationServiceTests
                     originalNsgId,
                     $"{nicId[..nicId.IndexOf("/providers/", StringComparison.Ordinal)]}/providers/Microsoft.Network/networkSecurityGroups/azmcp-vmiso-operation-0")
             ]);
-        virtualMachineExecutor.ReadBaselineAsync(
+        virtualMachineExecutor.ReadPreviewBaselineAsync(
                 VirtualMachineResourceId.ToLowerInvariant(),
                 Arg.Any<Guid>(),
                 Arg.Any<CancellationToken>())
@@ -397,7 +397,7 @@ public sealed class IsolationServiceTests
         var (service, repository, executor) = CreateService();
         repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
             .Returns(Lookup(FunctionResourceId));
-        executor.ReadBaselineAsync(
+        executor.ReadPreviewBaselineAsync(
                 Arg.Is<string>(id => id == FunctionResourceId.ToLowerInvariant()),
                 Arg.Any<CancellationToken>())
             .Returns(Baseline(

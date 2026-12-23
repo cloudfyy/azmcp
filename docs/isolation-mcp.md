@@ -393,8 +393,14 @@ confirmation to recover or roll back an operation.
 ## ARM transport and throttling
 
 App Service and VM executors share one ARM client for token acquisition, request construction,
-conditional headers, and safe HTTP error handling. The client does not automatically retry HTTP
-requests. For queued work, the Worker honors ARM's `x-ms-retry-after-ms` or `Retry-After` value
+conditional headers, and safe HTTP error handling. Only foreground preview `GET` requests use
+Polly, with up to two retries for transient connection errors, throttling, and selected 5xx or
+408 responses. Each request has a 15-second budget through response headers. Retry delays use
+exponential backoff with jitter unless ARM provides `x-ms-retry-after-ms` or `Retry-After`; if
+the requested wait exceeds two seconds, the original error is returned without an early retry.
+
+Worker reads and writes do not use this HTTP retry policy. For queued work, the Worker honors
+ARM's `x-ms-retry-after-ms` or `Retry-After` value
 when scheduling a transient retry; otherwise it uses the configured bounded exponential delay
 with jitter. A failed write is retried only after the Worker reads back the resource and confirms
 the baseline is unchanged. If the write outcome cannot be determined, the operation requires

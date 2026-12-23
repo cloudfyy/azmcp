@@ -128,7 +128,7 @@ public sealed class IsolationService(
                 cancellationToken);
         }
 
-        var baseline = await executor.ReadBaselineAsync(selected.ResourceId, cancellationToken);
+        var baseline = await executor.ReadPreviewBaselineAsync(selected.ResourceId, cancellationToken);
         if (!string.Equals(AzureResourceId.Normalize(baseline.ResourceId), selected.ResourceId,
                 StringComparison.Ordinal))
         {
@@ -257,7 +257,7 @@ public sealed class IsolationService(
         CancellationToken cancellationToken)
     {
         var operationId = Guid.NewGuid();
-        var baseline = await virtualMachineExecutor.ReadBaselineAsync(
+        var baseline = await virtualMachineExecutor.ReadPreviewBaselineAsync(
             selected.ResourceId,
             operationId,
             cancellationToken);

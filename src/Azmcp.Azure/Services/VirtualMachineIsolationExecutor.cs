@@ -13,9 +13,22 @@ public sealed class VirtualMachineIsolationExecutor(
     private const string InboundRuleName = "DenyAllInbound";
     private const string OutboundRuleName = "DenyAllOutbound";
 
-    public async Task<VirtualMachineBaseline> ReadBaselineAsync(
+    public Task<VirtualMachineBaseline> ReadBaselineAsync(
         string resourceId,
         Guid operationId,
+        CancellationToken cancellationToken) =>
+        ReadBaselineAsync(resourceId, operationId, isPreview: false, cancellationToken);
+
+    public Task<VirtualMachineBaseline> ReadPreviewBaselineAsync(
+        string resourceId,
+        Guid operationId,
+        CancellationToken cancellationToken) =>
+        ReadBaselineAsync(resourceId, operationId, isPreview: true, cancellationToken);
+
+    private async Task<VirtualMachineBaseline> ReadBaselineAsync(
+        string resourceId,
+        Guid operationId,
+        bool isPreview,
         CancellationToken cancellationToken)
     {
         if (!AzureResourceId.TryValidateVirtualMachine(resourceId))
@@ -23,13 +36,11 @@ public sealed class VirtualMachineIsolationExecutor(
             throw new InvalidOperationException("The Virtual Machine resource ID is invalid.");
         }
 
-        using var vmResponse = await armClient.SendAsync(
-            HttpMethod.Get,
+        using var vmResponse = await armClient.ReadAsync(
             resourceId,
             settings.ComputeArmApiVersion,
             "read Virtual Machine network profile",
-            null,
-            null,
+            isPreview,
             cancellationToken);
         await using var vmStream = await vmResponse.Content.ReadAsStreamAsync(cancellationToken);
         using var vmDocument = await JsonDocument.ParseAsync(vmStream, cancellationToken: cancellationToken);
@@ -66,7 +77,7 @@ public sealed class VirtualMachineIsolationExecutor(
         var nicStates = new List<VirtualMachineNicBaseline>(nicIds.Length);
         for (var index = 0; index < nicIds.Length; index++)
         {
-            var nic = await ReadNetworkInterfaceAsync(nicIds[index], cancellationToken);
+            var nic = await ReadNetworkInterfaceAsync(nicIds[index], isPreview, cancellationToken);
             var isolationNsgId = BuildIsolationNsgId(nic.ResourceId, operationId, index);
             nicStates.Add(new VirtualMachineNicBaseline(
                 nic.ResourceId,
@@ -147,7 +158,7 @@ public sealed class VirtualMachineIsolationExecutor(
 
         foreach (var expected in baseline.NetworkInterfaces)
         {
-            var current = await ReadNetworkInterfaceAsync(expected.ResourceId, cancellationToken);
+            var current = await ReadNetworkInterfaceAsync(expected.ResourceId, isPreview: false, cancellationToken);
             if (!string.Equals(
                     AzureResourceId.Normalize(current.NetworkSecurityGroupId ?? string.Empty),
                     AzureResourceId.Normalize(expected.IsolationNetworkSecurityGroupId),
@@ -295,15 +306,14 @@ public sealed class VirtualMachineIsolationExecutor(
 
     private async Task<NetworkInterfaceState> ReadNetworkInterfaceAsync(
         string resourceId,
+        bool isPreview,
         CancellationToken cancellationToken)
     {
-        using var response = await armClient.SendAsync(
-            HttpMethod.Get,
+        using var response = await armClient.ReadAsync(
             resourceId,
             settings.NetworkArmApiVersion,
             "read NIC state",
-            null,
-            null,
+            isPreview,
             cancellationToken);
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);

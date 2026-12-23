@@ -22,6 +22,34 @@ public sealed class VirtualMachineIsolationExecutorTests
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/networkSecurityGroups/original-nsg";
 
     [Fact]
+    public async Task PreviewReadsTheVmAndItsNicThroughThePreviewClient()
+    {
+        var paths = new List<string>();
+        using var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var path = request.RequestUri!.AbsolutePath;
+            paths.Add(path);
+            if (StringComparer.OrdinalIgnoreCase.Equals(path, VirtualMachineResourceId))
+            {
+                return Task.FromResult(Response(HttpStatusCode.OK, VirtualMachineJson()));
+            }
+
+            var response = Response(HttpStatusCode.OK, NicJson(OriginalNsgResourceId));
+            response.Headers.ETag = new EntityTagHeaderValue("\"nic-etag\"");
+            return Task.FromResult(response);
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client, isPreview: true);
+
+        var baseline = await executor.ReadPreviewBaselineAsync(
+            VirtualMachineResourceId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        Assert.Equal([VirtualMachineResourceId, NicResourceId], paths, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(OriginalNsgResourceId, Assert.Single(baseline.NetworkInterfaces).ExistingNetworkSecurityGroupId);
+    }
+
+    [Fact]
     public async Task ReadApplyAndVerifyUsesDenyAllRulesAndConditionalNicUpdate()
     {
         var operationId = Guid.NewGuid();
@@ -145,13 +173,13 @@ public sealed class VirtualMachineIsolationExecutorTests
         Assert.Equal(3, calls);
     }
 
-    private static VirtualMachineIsolationExecutor CreateExecutor(HttpClient client)
+    private static VirtualMachineIsolationExecutor CreateExecutor(HttpClient client, bool isPreview = false)
     {
         var provider = Substitute.For<IAzureTokenCredentialProvider>();
         provider.GetCredentialAsync(Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<TokenCredential>(new TestTokenCredential()));
         var factory = Substitute.For<IHttpClientFactory>();
-        factory.CreateClient("arm").Returns(client);
+        factory.CreateClient(isPreview ? ArmHttpClients.PreviewName : ArmHttpClients.DefaultName).Returns(client);
         var cloud = AzureCloudSettings.Load(new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {

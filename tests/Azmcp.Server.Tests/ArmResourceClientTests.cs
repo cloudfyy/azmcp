@@ -4,6 +4,7 @@ using Azmcp.Server.Authentication;
 using Azmcp.Server.Services;
 using Azure.Core;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Xunit;
 
@@ -73,13 +74,151 @@ public sealed class ArmResourceClientTests
         Assert.Equal(TimeSpan.FromSeconds(12), error.RetryAfter);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreviewRetriesShortArmHintsAtMostTwice(bool succeeds)
+    {
+        var requests = 0;
+        using var services = CreateServices((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var response = new HttpResponseMessage(++requests switch
+            {
+                1 => HttpStatusCode.TooManyRequests,
+                3 when succeeds => HttpStatusCode.OK,
+                _ => HttpStatusCode.ServiceUnavailable
+            });
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(
+                requests == 1 ? TimeSpan.FromSeconds(10) : TimeSpan.Zero);
+            if (requests == 1)
+            {
+                response.Headers.TryAddWithoutValidation("x-ms-retry-after-ms", "0");
+            }
+
+            return Task.FromResult(response);
+        });
+        var client = CreateClient(services.GetRequiredService<IHttpClientFactory>());
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        if (succeeds)
+        {
+            using var response = await client.ReadAsync(
+                ResourceId, "2024-04-01", "read preview", isPreview: true, cancellationToken);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<ArmRequestException>(() => client.ReadAsync(
+                ResourceId, "2024-04-01", "read preview", isPreview: true, cancellationToken));
+            Assert.Equal(503, error.Status);
+        }
+
+        Assert.Equal(3, requests);
+    }
+
+    [Fact]
+    public async Task PreviewReturnsLongArmRetryHintWithoutRetryingEarly()
+    {
+        var requests = 0;
+        using var services = CreateServices((_, _) =>
+        {
+            requests++;
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            response.Headers.TryAddWithoutValidation("x-ms-retry-after-ms", "2001");
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero);
+            return Task.FromResult(response);
+        });
+        var client = CreateClient(services.GetRequiredService<IHttpClientFactory>());
+
+        var error = await Assert.ThrowsAsync<ArmRequestException>(() => client.ReadAsync(
+            ResourceId, "2024-04-01", "read preview", isPreview: true, TestContext.Current.CancellationToken));
+
+        Assert.Equal(429, error.Status);
+        Assert.Equal(TimeSpan.FromMilliseconds(2001), error.RetryAfter);
+        Assert.Equal(1, requests);
+    }
+
+    [Fact]
+    public async Task PreviewRecoversFromTransientConnectionError()
+    {
+        var requests = 0;
+        using var services = CreateServices((_, _) =>
+        {
+            if (++requests == 1)
+            {
+                return Task.FromException<HttpResponseMessage>(
+                    new HttpRequestException(HttpRequestError.ConnectionError, "Connection reset."));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        });
+        var client = CreateClient(services.GetRequiredService<IHttpClientFactory>());
+
+        using var response = await client.ReadAsync(
+            ResourceId, "2024-04-01", "read preview", isPreview: true, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(2, requests);
+    }
+
+    [Theory]
+    [InlineData("GET", false, HttpStatusCode.ServiceUnavailable)]
+    [InlineData("PATCH", false, HttpStatusCode.ServiceUnavailable)]
+    [InlineData("PUT", false, HttpStatusCode.ServiceUnavailable)]
+    [InlineData("GET", true, HttpStatusCode.Unauthorized)]
+    [InlineData("GET", true, HttpStatusCode.Forbidden)]
+    [InlineData("GET", true, HttpStatusCode.NotFound)]
+    public async Task WorkerReadsWritesAndPermanentPreviewErrorsAreNotRetried(
+        string method,
+        bool isPreview,
+        HttpStatusCode status)
+    {
+        var requests = 0;
+        using var services = CreateServices((request, _) =>
+        {
+            requests++;
+            Assert.Equal(method, request.Method.Method);
+            var response = new HttpResponseMessage(status);
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero);
+            return Task.FromResult(response);
+        });
+        var client = CreateClient(services.GetRequiredService<IHttpClientFactory>());
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        var error = await Assert.ThrowsAsync<ArmRequestException>(() => method == "GET"
+            ? client.ReadAsync(ResourceId, "2024-04-01", "read state", isPreview, cancellationToken)
+            : client.SendAsync(new HttpMethod(method), ResourceId, "2024-04-01", "update state",
+                "{}", new EntityTagHeaderValue("\"etag\""), cancellationToken));
+
+        Assert.Equal((int)status, error.Status);
+        Assert.Equal(1, requests);
+    }
+
+    private static ServiceProvider CreateServices(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> sendAsync)
+    {
+        var services = new ServiceCollection();
+        services.AddArmHttpClients();
+        services.AddHttpClient(ArmHttpClients.DefaultName)
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHttpMessageHandler(sendAsync));
+        services.AddHttpClient(ArmHttpClients.PreviewName)
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHttpMessageHandler(sendAsync));
+        return services.BuildServiceProvider();
+    }
+
     private static ArmResourceClient CreateClient(HttpClient httpClient)
+    {
+        var factory = Substitute.For<IHttpClientFactory>();
+        factory.CreateClient(ArmHttpClients.DefaultName).Returns(httpClient);
+        return CreateClient(factory);
+    }
+
+    private static ArmResourceClient CreateClient(IHttpClientFactory factory)
     {
         var provider = Substitute.For<IAzureTokenCredentialProvider>();
         provider.GetCredentialAsync(Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<TokenCredential>(new TestTokenCredential()));
-        var factory = Substitute.For<IHttpClientFactory>();
-        factory.CreateClient("arm").Returns(httpClient);
         var cloud = AzureCloudSettings.Load(new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {

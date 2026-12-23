@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using Azmcp.Server.Authentication;
 using Azmcp.Server.Models;
+using Polly.Timeout;
 
 namespace Azmcp.Server.Services;
 
@@ -10,7 +11,29 @@ public sealed class ArmResourceClient(
     IHttpClientFactory httpClientFactory,
     AzureCloudSettings cloud) : IArmResourceClient
 {
-    public async Task<HttpResponseMessage> SendAsync(
+    public Task<HttpResponseMessage> ReadAsync(
+        string resourceId,
+        string apiVersion,
+        string operation,
+        bool isPreview,
+        CancellationToken cancellationToken) =>
+        SendAsync(
+            isPreview ? ArmHttpClients.PreviewName : ArmHttpClients.DefaultName,
+            HttpMethod.Get, resourceId, apiVersion, operation, null, null, cancellationToken);
+
+    public Task<HttpResponseMessage> SendAsync(
+        HttpMethod method,
+        string resourceId,
+        string apiVersion,
+        string operation,
+        string? body,
+        EntityTagHeaderValue? ifMatch,
+        CancellationToken cancellationToken) =>
+        SendAsync(
+            ArmHttpClients.DefaultName, method, resourceId, apiVersion, operation, body, ifMatch, cancellationToken);
+
+    private async Task<HttpResponseMessage> SendAsync(
+        string clientName,
         HttpMethod method,
         string resourceId,
         string apiVersion,
@@ -43,11 +66,20 @@ public sealed class ArmResourceClient(
             request.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
         }
 
-        var client = httpClientFactory.CreateClient("arm");
-        var response = await client.SendAsync(
-            request,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
+        var client = httpClientFactory.CreateClient(clientName);
+        HttpResponseMessage response;
+        try
+        {
+            response = await client.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+        }
+        catch (TimeoutRejectedException exception)
+        {
+            throw new HttpRequestException("The ARM preview request timed out.", exception);
+        }
+
         if (response.IsSuccessStatusCode)
         {
             return response;
@@ -67,7 +99,7 @@ public sealed class ArmResourceClient(
         throw new ArmRequestException(status, operation, retryAfter);
     }
 
-    private static TimeSpan? GetRetryAfter(HttpResponseMessage response)
+    internal static TimeSpan? GetRetryAfter(HttpResponseMessage response)
     {
         if (response.Headers.TryGetValues("x-ms-retry-after-ms", out var retryAfterValues)
             && long.TryParse(
