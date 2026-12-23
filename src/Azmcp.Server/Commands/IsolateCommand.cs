@@ -317,7 +317,8 @@ public sealed class IsolateCommand(
     {
         Name = ToolName,
         Description = """
-            Previews, confirms, queries, or cancels isolation of an Azure Web App or Function App target.
+            Previews, confirms, queries, or cancels isolation of an Azure Web App or Function App target
+            hosted outside an App Service Environment (ASE). ASE-hosted apps are not supported.
             A preview performs no Azure writes, records an audit preview in PostgreSQL, checks the
             latest complete inventory generation for IP or hostname targets, or verifies a direct
             resource ID against Azure ARM without inventory confirmation. It returns candidates plus

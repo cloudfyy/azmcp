@@ -30,7 +30,8 @@ public sealed record AppServiceBaseline(
     string PublicNetworkAccess,
     string State,
     string? ETag,
-    string Hash);
+    string Hash,
+    bool IsAppServiceEnvironment);
 
 public sealed record IsolationPreviewPlan(
     Guid OperationId,

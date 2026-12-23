@@ -40,6 +40,19 @@ public sealed class AppServiceIsolationExecutor(
         var state = properties.TryGetProperty("state", out var stateProperty)
             ? stateProperty.GetString()
             : null;
+        var isAppServiceEnvironment = false;
+        if (properties.TryGetProperty("hostingEnvironmentProfile", out var hostingEnvironment)
+            && hostingEnvironment.ValueKind != JsonValueKind.Null)
+        {
+            if (hostingEnvironment.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException(
+                    "App Service GET returned an invalid hostingEnvironmentProfile.");
+            }
+
+            isAppServiceEnvironment = true;
+        }
+
         if (string.IsNullOrWhiteSpace(kind)
             || string.IsNullOrWhiteSpace(publicNetworkAccess)
             || string.IsNullOrWhiteSpace(state))
@@ -54,7 +67,8 @@ public sealed class AppServiceIsolationExecutor(
         var hash = Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes(string.Join('\n',
                 AzureResourceId.Normalize(id), kind, publicNetworkAccess, state))));
-        return new AppServiceBaseline(id, kind, publicNetworkAccess, state, etag, hash);
+        return new AppServiceBaseline(
+            id, kind, publicNetworkAccess, state, etag, hash, isAppServiceEnvironment);
     }
 
     public async Task DisablePublicNetworkAsync(

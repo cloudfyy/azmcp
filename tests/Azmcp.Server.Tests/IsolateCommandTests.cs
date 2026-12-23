@@ -107,6 +107,7 @@ public sealed class IsolateCommandTests
         var tool = IsolateCommand.CreateToolDefinition();
 
         Assert.Equal(IsolateCommand.ToolName, tool.Name);
+        Assert.Contains("ASE", tool.Description, StringComparison.Ordinal);
         Assert.True(tool.Annotations?.DestructiveHint);
         var actions = tool.InputSchema.GetProperty("oneOf").EnumerateArray().ToArray();
         Assert.Equal(5, actions.Length);

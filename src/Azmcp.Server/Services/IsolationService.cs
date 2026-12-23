@@ -109,6 +109,12 @@ public sealed class IsolationService(
             throw new InvalidOperationException("ARM returned a different App Service resource than requested.");
         }
 
+        if (baseline.IsAppServiceEnvironment)
+        {
+            throw new ToolInputException(
+                "Isolation of apps hosted in an App Service Environment (ASE) is not supported.", 409);
+        }
+
         if (baseline.PublicNetworkAccess.Equals("Disabled", StringComparison.OrdinalIgnoreCase))
         {
             return new IsolateResult(

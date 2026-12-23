@@ -42,8 +42,41 @@ public sealed class AppServiceIsolationExecutorTests
         Assert.Equal("app", baseline.Kind);
         Assert.Equal("Running", baseline.State);
         Assert.Equal("\"123\"", baseline.ETag);
+        Assert.False(baseline.IsAppServiceEnvironment);
         Assert.Contains("https://management.chinacloudapi.cn//.default", scopes);
         Assert.Equal(64, baseline.Hash.Length);
+    }
+
+    [Theory]
+    [InlineData("null", false)]
+    [InlineData("""{"id":"/subscriptions/test/resourceGroups/test/providers/Microsoft.Web/hostingEnvironments/ase"}""", true)]
+    [InlineData("{}", true)]
+    public async Task ReadIdentifiesAppServiceEnvironment(string profile, bool expected)
+    {
+        using var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(Response(
+                HttpStatusCode.OK,
+                $"{{\"id\":\"{ResourceId}\",\"kind\":\"app\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\",\"hostingEnvironmentProfile\":{profile}}}}}")));
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        var baseline = await executor.ReadBaselineAsync(ResourceId, TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, baseline.IsAppServiceEnvironment);
+    }
+
+    [Fact]
+    public async Task ReadRejectsInvalidHostingEnvironmentProfile()
+    {
+        using var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(Response(
+                HttpStatusCode.OK,
+                $"{{\"id\":\"{ResourceId}\",\"kind\":\"app\",\"properties\":{{\"publicNetworkAccess\":\"Enabled\",\"state\":\"Running\",\"hostingEnvironmentProfile\":\"invalid\"}}}}")));
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            executor.ReadBaselineAsync(ResourceId, TestContext.Current.CancellationToken));
     }
 
     [Fact]

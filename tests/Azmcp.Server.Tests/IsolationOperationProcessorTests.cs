@@ -54,6 +54,28 @@ public sealed class IsolationOperationProcessorTests
             .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
     }
 
+    [Theory]
+    [InlineData("Enabled")]
+    [InlineData("Disabled")]
+    public async Task AseTargetRequiresManualReconciliationWithoutPatch(string publicNetworkAccess)
+    {
+        var (processor, repository, executor) = CreateProcessor();
+        var operation = Operation();
+        executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
+            .Returns(Baseline(publicNetworkAccess) with { IsAppServiceEnvironment = true });
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.ManualRequired,
+            Arg.Is<string>(message => message.Contains("ASE", StringComparison.Ordinal)),
+            Arg.Any<CancellationToken>());
+        await executor.DidNotReceiveWithAnyArgs()
+            .DisablePublicNetworkAsync(null!, null!, TestContext.Current.CancellationToken);
+    }
+
     [Fact]
     public async Task MissingEtagRequiresManualReconciliation()
     {
@@ -370,5 +392,6 @@ public sealed class IsolationOperationProcessorTests
         publicNetworkAccess,
         state,
         "\"baseline-etag\"",
-        hash);
+        hash,
+        false);
 }

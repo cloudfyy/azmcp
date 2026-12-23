@@ -39,6 +39,8 @@ The server:
 - publishes a plan for a `Microsoft.Web/sites` target confirmed by inventory or directly by ARM;
 - supports both Azure Web Apps and top-level Function Apps because both use
   `Microsoft.Web/sites`; the ARM baseline `kind` identifies the workload;
+- rejects apps hosted in an App Service Environment (ASE) during preview and checks again before
+  the worker writes to ARM;
 - rejects the protected Automation Account, PostgreSQL server, and control App Service;
 - requires explicit selection when an IP or hostname maps to multiple resources;
 - rejects stale inventory for IP and hostname lookup; direct resource IDs do not require inventory;

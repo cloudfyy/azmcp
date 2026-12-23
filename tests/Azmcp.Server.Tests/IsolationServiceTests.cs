@@ -86,6 +86,29 @@ public sealed class IsolationServiceTests
             .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
     }
 
+    [Theory]
+    [InlineData(false, "Enabled")]
+    [InlineData(true, "Disabled")]
+    public async Task AseTargetCannotCreatePreview(bool directResourceId, string publicNetworkAccess)
+    {
+        var (service, repository, executor) = CreateService();
+        repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
+            .Returns(Lookup(FirstResourceId));
+        executor.ReadBaselineAsync(FirstResourceId.ToLowerInvariant(), Arg.Any<CancellationToken>())
+            .Returns(Baseline(publicNetworkAccess) with { IsAppServiceEnvironment = true });
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                directResourceId ? Preview() with { Target = FirstResourceId } : Preview(),
+                Actor,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(409, error.Status);
+        Assert.Contains("ASE", error.Message, StringComparison.Ordinal);
+        await repository.DidNotReceiveWithAnyArgs()
+            .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
+    }
+
     [Fact]
     public async Task MissingEtagPreventsUnconditionalPreviewPlan()
     {
@@ -817,7 +840,8 @@ public sealed class IsolationServiceTests
         publicNetworkAccess,
         state,
         "\"baseline-etag\"",
-        hash);
+        hash,
+        false);
 
     private static IsolationOperation Operation()
     {

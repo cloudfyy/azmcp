@@ -67,6 +67,16 @@ public sealed class IsolationOperationProcessor(
             return;
         }
 
+        if (current.IsAppServiceEnvironment)
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "Isolation of apps hosted in an App Service Environment (ASE) is not supported; no isolation write was attempted.",
+                cancellationToken);
+            return;
+        }
+
         if (current.PublicNetworkAccess.Equals(Disabled, StringComparison.OrdinalIgnoreCase))
         {
             await CompleteAsync(
