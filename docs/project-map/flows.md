@@ -62,9 +62,14 @@ sequenceDiagram
         Service->>Service: 规范化并检查受保护资源
     end
 
-    Service->>ARM: GET Microsoft.Web/sites 基线
-    ARM-->>Service: id、kind、state、publicNetworkAccess、ETag
-    alt 已经 Disabled
+    alt Web App / Function App
+        Service->>ARM: GET Microsoft.Web/sites 基线
+        ARM-->>Service: id、kind、state、publicNetworkAccess、ETag
+    else Virtual Machine
+        Service->>ARM: GET VM networkProfile 和所有 NIC
+        ARM-->>Service: NIC ID、位置、原 NSG 关联、ETag
+    end
+    alt 目标已经隔离
         Service-->>API: already-isolated
     else 基线可执行
         Service->>Service: 生成 operationId、planDigest、过期时间和恢复步骤
@@ -137,16 +142,20 @@ sequenceDiagram
         Processor->>ARM: GET 当前基线
         ARM-->>Processor: 当前状态 + ETag
 
-        alt 已经 Disabled
-            Processor->>PG: 完成 Isolated，不重复 PATCH
+        alt 已经隔离
+            Processor->>PG: 完成 Isolated，不重复写入
         else 基线漂移或缺少 ETag
             Processor->>PG: 完成 ManualRequired
         else 与预览基线一致
             Processor->>PG: Running -> Verifying，续租
-            Processor->>ARM: PATCH publicNetworkAccess=Disabled + If-Match
-            alt PATCH 成功
+            alt Web App / Function App
+                Processor->>ARM: PATCH publicNetworkAccess=Disabled + If-Match
+            else Virtual Machine
+                Processor->>ARM: 为每张 NIC 创建 deny-all NSG 并 If-Match 更新关联
+            end
+            alt ARM 写入成功
                 Processor->>ARM: GET 回读
-                alt 回读为 Disabled
+                alt 回读确认全部目标状态
                     Processor->>PG: 完成 Isolated
                 else 回读非 Disabled 或不可用
                     Processor->>PG: 完成 ManualRequired

@@ -37,7 +37,8 @@ The Runbook:
    and public DNS zones.
 3. Reads DNS zone record sets through ARM.
 4. Resolves endpoint hosts through DNS over HTTPS, with a system-DNS fallback.
-5. Retains every IP/host/resource/evidence path instead of assuming one IP has one owner.
+5. Resolves public-IP NIC owners to attached VMs and retains every IP/host/resource/evidence path
+   instead of assuming one IP has one owner.
 6. Publishes a generation to PostgreSQL only after all queries and DNS requests complete.
 
 All rows for one scan are written in one PostgreSQL transaction. A collection or database error

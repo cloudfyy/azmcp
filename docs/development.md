@@ -13,7 +13,7 @@ src/Azmcp.Server
   Models             Validated input and source-generated JSON contracts
   Services           Isolation orchestration, ARM, PostgreSQL, and Serilog sinks
   web.config         App Service startup through the shared .NET runtime
-infra/postgres       Isolation-operation and service-log schema migration
+infra/postgres       Inventory, isolation-operation, and service-log schema migrations
 infra/runbooks       Azure public-inventory scanner
 tests                HTTP protocol, safety, logging, and inventory-runbook tests
 ```
@@ -94,7 +94,7 @@ through the shared ARM executor, verifies readback, and records `Isolated`, `Fai
 `ManualRequired`.
 
 The request path and worker intentionally share `IAppServiceIsolationExecutor`,
-`IIsolationRepository`, `PostgresConnectionFactory`, operation models, and settings. The worker
+`IVirtualMachineIsolationExecutor`, `IIsolationRepository`, `PostgresConnectionFactory`, operation models, and settings. The worker
 does not contain a second ARM/PostgreSQL implementation. A separate worker project can be
 created later without duplicating these interfaces, but the current single App Service process
 keeps the dependency and deployment model simple.
@@ -111,8 +111,9 @@ pwsh -File .\tests\Prepare-IsolateTestEnvironment.ps1 `
   -PostgresServerResourceId '<postgres-server-resource-id>'
 ```
 
-See the [isolation guide](isolation-mcp.md) for the PostgreSQL migration, Entra scopes, RBAC,
-MCP payloads, manual restore commands, and audit tables.
+See the [isolation guide](isolation-mcp.md) for PostgreSQL migrations, Entra scopes, RBAC,
+MCP payloads, manual rollback commands, and audit tables. VM-specific NSG behavior is documented
+in the [VM isolation guide](vm-isolation.md).
 
 ## Authentication and transport
 

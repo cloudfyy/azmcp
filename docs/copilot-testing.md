@@ -169,7 +169,7 @@ does not rerun the Azure write. Do not automatically retry an operation in `Manu
   full VS Code MCP error (the toast may truncate it) before retrying.
 - **MCP 403:** missing MCP base permission or dedicated isolate permission.
 - **MCP tool 403 from Azure:** the dedicated isolation identity lacks the organization-governed
-  App Service role. Check the role assignment deployment in
+  resource-isolation role. Check the role assignment deployment in
   [organization-rbac.md](organization-rbac.md), not the caller's personal Azure RBAC.
 - **Tool absent:** check `--read-only`, `Isolation__Enabled`, protected-resource IDs, and caller
   authorization.

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Azmcp.Server.Models;
 using Azmcp.Server.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -11,6 +12,8 @@ public sealed class IsolationOperationProcessorTests
 {
     private const string ResourceId =
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test";
+    private const string VirtualMachineResourceId =
+        "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Compute/virtualMachines/vm-test";
     private const string BaselineHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private const string LeaseOwner = "worker-test";
 
@@ -125,6 +128,57 @@ public sealed class IsolationOperationProcessorTests
             LeaseOwner,
             IsolationOperationStatus.Isolated,
             Arg.Is<string>(message => message.Contains("readback", StringComparison.OrdinalIgnoreCase)),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task VirtualMachineIsolationAppliesAndVerifiesEveryNicNsg()
+    {
+        var virtualMachineExecutor = Substitute.For<IVirtualMachineIsolationExecutor>();
+        var (processor, repository, _) = CreateProcessor(virtualMachineExecutor: virtualMachineExecutor);
+        var nicId =
+            "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/networkInterfaces/vm-test-nic";
+        var baseline = new VirtualMachineBaseline(
+            VirtualMachineResourceId,
+            BaselineHash,
+            [
+                new VirtualMachineNicBaseline(
+                    nicId,
+                    "chinanorth3",
+                    "\"nic-etag\"",
+                    null,
+                    "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/networkSecurityGroups/azmcp-vmiso-test-0")
+            ]);
+        var operation = Operation() with
+        {
+            ResourceId = VirtualMachineResourceId,
+            TargetResourceType = IsolationTargetType.VirtualMachine,
+            BaselineStateJson = JsonSerializer.Serialize(
+                baseline,
+                AzmcpJsonContext.Default.VirtualMachineBaseline)
+        };
+        virtualMachineExecutor.ReadBaselineAsync(
+                VirtualMachineResourceId,
+                operation.OperationId,
+                Arg.Any<CancellationToken>())
+            .Returns(baseline);
+        virtualMachineExecutor.IsIsolatedAsync(
+                Arg.Any<VirtualMachineBaseline>(),
+                Arg.Any<CancellationToken>())
+            .Returns(false, true);
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await virtualMachineExecutor.Received(1).ApplyIsolationAsync(
+            Arg.Is<VirtualMachineBaseline>(actual =>
+                actual.ResourceId == VirtualMachineResourceId
+                && actual.NetworkInterfaces.Single().ETag == "\"nic-etag\""),
+            Arg.Any<CancellationToken>());
+        await repository.Received(1).CompleteAsync(
+            operation.OperationId,
+            LeaseOwner,
+            IsolationOperationStatus.Isolated,
+            Arg.Is<string>(message => message.Contains("all 1 NIC", StringComparison.Ordinal)),
             Arg.Any<CancellationToken>());
     }
 
@@ -308,7 +362,8 @@ public sealed class IsolationOperationProcessorTests
         IsolationOperationProcessor Processor,
         IIsolationRepository Repository,
         IAppServiceIsolationExecutor Executor) CreateProcessor(
-        string[]? protectedResourceIds = null)
+        string[]? protectedResourceIds = null,
+        IVirtualMachineIsolationExecutor? virtualMachineExecutor = null)
     {
         var repository = Substitute.For<IIsolationRepository>();
         repository.BeginVerifyingAsync(
@@ -332,6 +387,7 @@ public sealed class IsolationOperationProcessorTests
                 Arg.Any<CancellationToken>())
             .Returns(true);
         var executor = Substitute.For<IAppServiceIsolationExecutor>();
+        virtualMachineExecutor ??= Substitute.For<IVirtualMachineIsolationExecutor>();
         var settings = new IsolationSettings(
             true,
             "postgres.example.test",
@@ -347,6 +403,7 @@ public sealed class IsolationOperationProcessorTests
                 settings,
                 repository,
                 executor,
+                virtualMachineExecutor,
                 NullLogger<IsolationOperationProcessor>.Instance),
             repository,
             executor);

@@ -22,7 +22,7 @@ flowchart TB
         Processor["IsolationOperationProcessor"]
         NotifyWorker["NotificationWorker"]
         LogWorker["PostgresLogBackgroundService"]
-        ArmAdapter["AppServiceIsolationExecutor"]
+        ArmAdapter["AppServiceIsolationExecutor + VirtualMachineIsolationExecutor"]
         Repositories["PostgreSQL Repositories"]
 
         Http --> Router --> Service
@@ -215,7 +215,7 @@ flowchart LR
 ```
 
 服务层以接口隔离存储和 ARM 写入，测试可以替换 `IIsolationRepository`、
-`IAppServiceIsolationExecutor` 与 `IGraphMailSender`。托管层是组合根，负责根据配置决定是否
+`IAppServiceIsolationExecutor`、`IVirtualMachineIsolationExecutor` 与 `IGraphMailSender`。托管层是组合根，负责根据配置决定是否
 启动 Worker、通知和 PostgreSQL 日志。
 
 ## 可用性与一致性策略

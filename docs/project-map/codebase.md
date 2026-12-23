@@ -91,7 +91,7 @@ flowchart LR
 | `IsolationModels.cs` | 候选、计划、操作、查询摘要、结果和 ARM 基线记录 |
 | `IsolationOperationStatus.cs` | 持久化状态常量 |
 | `NotificationModels.cs` | 通知记录与状态 |
-| `AzureResourceId.cs` | 资源 ID 规范化和 `Microsoft.Web/sites` 校验 |
+| `AzureResourceId.cs` | 资源 ID 规范化和 Web App / VM 类型校验 |
 | `AzmcpJsonContext.cs` | System.Text.Json 源生成上下文 |
 
 ### `Services`
@@ -101,6 +101,7 @@ flowchart LR
 | `IsolationService.cs` | 业务编排：库存查找、计划摘要、批准绑定、入队、状态查询、取消和查询 |
 | `PostgresIsolationRepository.cs` | 库存读取、原子取消、调用者范围查询、操作持久化、租约、终态事务和通知 Outbox |
 | `AppServiceIsolationExecutor.cs` | ARM GET、只修改一个字段的条件 PATCH、回读基线 |
+| `VirtualMachineIsolationExecutor.cs` | 获取 VM/NIC 基线、创建每 NIC deny-all NSG、条件更新关联与回读验证 |
 | `IsolationWorker.cs` | 回收过期预览，并轮询领取待执行操作 |
 | `IsolationOperationProcessor.cs` | 基线核对、写入、回读、重试、失败对账 |
 | `IsolationSettings.cs` | 功能开关、保护资源、时效、Worker 与通知参数校验 |
@@ -159,7 +160,7 @@ Runbook 运行时下载并校验固定哈希的 Npgsql 包；收集或 DNS 失�
 | `modules/automation-scanner.bicep` | Automation、运行时环境、Runbook shell、可选调度 |
 | `modules/subscription-reader.bicep` | 扫描身份的订阅 Reader |
 | `modules/isolation-rbac.bicep` | 控制身份对批准目标的精确范围角色 |
-| `infra/postgres/000-006` | Inventory、隔离操作、Worker、通知与任务管理的顺序迁移 |
+| `infra/postgres/000-007` | Inventory、隔离操作、VM NIC 基线、Worker、通知与任务管理的顺序迁移 |
 
 ## 测试地图
 

@@ -143,7 +143,7 @@ public sealed record IsolateOptions(
 
             ValidateTicket(Ticket);
             ValidateOptionalResourceId(SelectedResourceId);
-            if (AzureResourceId.TryValidateWebSite(Target!)
+            if (AzureResourceId.TryValidateIsolationTarget(Target!)
                 && SelectedResourceId is not null
                 && AzureResourceId.Normalize(Target!) != AzureResourceId.Normalize(SelectedResourceId))
             {
@@ -226,10 +226,11 @@ public sealed record IsolateOptions(
         if (string.IsNullOrWhiteSpace(target) || target.Length > 2048 || target != target.Trim()
             || target.Any(char.IsControl))
         {
-            throw new ToolInputException("target must be a trimmed IP address, domain, or Web App resource ID.");
+            throw new ToolInputException(
+                "target must be a trimmed IP address, domain, Web App, Function App, or Virtual Machine resource ID.");
         }
 
-        if (!AzureResourceId.TryValidateWebSite(target)
+        if (!AzureResourceId.TryValidateIsolationTarget(target)
             && (target.Length > 253
                 || (!System.Net.IPAddress.TryParse(target, out _)
                     && (target != NormalizeHostname(target) || Uri.CheckHostName(target) != UriHostNameType.Dns))))
@@ -260,10 +261,10 @@ public sealed record IsolateOptions(
     private static void ValidateOptionalResourceId(string? resourceId)
     {
         if (resourceId is not null
-            && (resourceId.Length > 2048 || !AzureResourceId.TryValidateWebSite(resourceId)))
+            && (resourceId.Length > 2048 || !AzureResourceId.TryValidateIsolationTarget(resourceId)))
         {
             throw new ToolInputException(
-                "selectedResourceId must be an Azure Web App or Function App site resource ID.");
+                "selectedResourceId must be an Azure Web App, Function App, or Virtual Machine resource ID.");
         }
     }
 

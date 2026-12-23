@@ -9,9 +9,21 @@ public static partial class AzureResourceId
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AppServiceSitePattern();
 
+    [GeneratedRegex(
+        @"^/subscriptions/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/resourceGroups/([A-Za-z0-9_.()\-]{1,90})/providers/Microsoft\.Compute/virtualMachines/([A-Za-z0-9_.\-]{1,64})$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex VirtualMachinePattern();
+
     public static bool TryValidateWebSite(string value) =>
         !string.IsNullOrWhiteSpace(value)
         && AppServiceSitePattern().IsMatch(value.TrimEnd('/'));
+
+    public static bool TryValidateVirtualMachine(string value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && VirtualMachinePattern().IsMatch(value.TrimEnd('/'));
+
+    public static bool TryValidateIsolationTarget(string value) =>
+        TryValidateWebSite(value) || TryValidateVirtualMachine(value);
 
     public static bool TryValidateAppServiceSite(string value) =>
         TryValidateWebSite(value);

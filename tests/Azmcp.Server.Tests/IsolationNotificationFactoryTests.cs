@@ -79,6 +79,27 @@ public sealed class IsolationNotificationFactoryTests
         Assert.Null(notification);
     }
 
+    [Fact]
+    public void VirtualMachineNotificationDescribesNicNsgAction()
+    {
+        var factory = CreateFactory(enabled: true, recipients: ["soc@example.cn"]);
+
+        var notification = factory.TryCreate(
+            Guid.NewGuid(),
+            IsolationOperationStatus.Isolated,
+            "vm-test",
+            "INC-42",
+            "/subscriptions/test/resourceGroups/lab/providers/Microsoft.Compute/virtualMachines/vm-test",
+            "NotApplicable",
+            "ARM verified deny-all NSGs on every NIC.",
+            DateTimeOffset.UtcNow,
+            ["Restore the previous NSG association."]);
+
+        Assert.NotNull(notification);
+        Assert.Contains("deny-all inbound and outbound NSGs", notification.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("publicNetworkAccess=NotApplicable", notification.Body, StringComparison.Ordinal);
+    }
+
     private static IsolationNotificationFactory CreateFactory(
         bool enabled,
         string[] recipients,

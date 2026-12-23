@@ -275,6 +275,38 @@ function Add-InventoryMapping {
     }
 }
 
+function Add-VirtualMachineOwnerMappings {
+    param(
+        [System.Collections.Generic.Dictionary[string, object]] $Index,
+        [System.Collections.Generic.Dictionary[string, object]] $VmOwnerIndex,
+        [object] $NicOwner,
+        [string] $IpAddress,
+        [AllowNull()]
+        [string] $HostName,
+        [DateTimeOffset] $ObservedAt
+    )
+
+    if ($NicOwner.ResourceType -ine 'microsoft.network/networkinterfaces') {
+        return
+    }
+
+    $nicId = ([string] $NicOwner.ResourceId).ToLowerInvariant()
+    if (-not $VmOwnerIndex.ContainsKey($nicId)) {
+        return
+    }
+
+    foreach ($vmOwner in $VmOwnerIndex[$nicId]) {
+        Add-InventoryMapping -Index $Index `
+            -SubscriptionId $vmOwner.subscriptionId `
+            -ResourceId $vmOwner.vmId `
+            -ResourceType 'microsoft.compute/virtualmachines' `
+            -ResourceName $vmOwner.vmName `
+            -IpAddress $IpAddress -HostName $HostName `
+            -IngressPath "$($NicOwner.IngressPath) -> properties.networkProfile.networkInterfaces" `
+            -EvidenceSource 'arg-public-ip-vm-owner' -ObservedAt $ObservedAt
+    }
+}
+
 function Get-ManagedIdentityToken {
     param([string] $Resource)
 
@@ -445,6 +477,15 @@ Resources
 | where tostring(properties) contains '/publicIPAddresses/'
 | project id, name, type, location, resourceGroup, subscriptionId, properties
 | order by id asc
+'@
+    VmInterfaces = @'
+Resources
+| where type =~ 'microsoft.compute/virtualmachines'
+| mv-expand networkInterface = properties.networkProfile.networkInterfaces
+| where isnotempty(networkInterface.id)
+| project nicId = tolower(tostring(networkInterface.id)), vmId = id,
+    vmName = name, subscriptionId
+| order by nicId asc, vmId asc
 '@
     Endpoints = @'
 Resources
@@ -909,6 +950,16 @@ function Invoke-InventoryScan {
         }
     }
 
+    $vmOwnerIndex = [System.Collections.Generic.Dictionary[string, object]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($vmInterface in $data.VmInterfaces) {
+        $nicId = ([string] $vmInterface.nicId).ToLowerInvariant()
+        if (-not $vmOwnerIndex.ContainsKey($nicId)) {
+            $vmOwnerIndex[$nicId] = [System.Collections.Generic.List[object]]::new()
+        }
+        $vmOwnerIndex[$nicId].Add($vmInterface)
+    }
+
     foreach ($address in $data.PublicIps) {
         $resourceType = [string] $address.type
         $ips = [System.Collections.Generic.List[string]]::new()
@@ -948,6 +999,9 @@ function Invoke-InventoryScan {
                         -IpAddress $ip -HostName $hostName `
                         -IngressPath $owner.IngressPath `
                         -EvidenceSource 'arg-public-ip-owner' -ObservedAt $observedAt
+                    Add-VirtualMachineOwnerMappings -Index $mappingIndex `
+                        -VmOwnerIndex $vmOwnerIndex -NicOwner $owner `
+                        -IpAddress $ip -HostName $hostName -ObservedAt $observedAt
                 }
             }
             elseif ($address.attachmentId) {
@@ -1227,6 +1281,25 @@ function Invoke-RunbookSelfTest {
         -ResourceType 'type/a' -ResourceName 'a' -IpAddress '20.0.0.1' -HostName $null `
         -IngressPath 'source.a' -EvidenceSource 'arg' -ObservedAt $now
     Assert-RunbookCondition ($index.Count -eq 2) 'the same IP should retain multiple resource candidates without duplicate evidence.'
+
+    $vmOwnerIndex = [System.Collections.Generic.Dictionary[string, object]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase)
+    $nicId = '/subscriptions/example/resourceGroups/rg/providers/Microsoft.Network/networkInterfaces/nic'
+    $vmOwnerIndex[$nicId] = [System.Collections.Generic.List[object]]::new()
+    $vmOwnerIndex[$nicId].Add([PSCustomObject]@{
+            subscriptionId = $ids[0]
+            vmId = '/subscriptions/example/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm'
+            vmName = 'vm'
+        })
+    Add-VirtualMachineOwnerMappings -Index $index -VmOwnerIndex $vmOwnerIndex `
+        -NicOwner ([PSCustomObject]@{
+            ResourceType = 'microsoft.network/networkinterfaces'
+            ResourceId = $nicId
+            IngressPath = 'properties.ipConfigurations[0]'
+        }) -IpAddress '20.0.0.2' -HostName $null -ObservedAt $now
+    Assert-RunbookCondition (
+        @($index.Values | Where-Object { $_.resource_type -eq 'microsoft.compute/virtualmachines' }).Count -eq 1
+    ) 'a public NIC owner should resolve to its Virtual Machine candidate.'
     $functionEndpoint = [PSCustomObject]@{
         type = 'microsoft.web/sites'
         kind = 'functionapp,linux'

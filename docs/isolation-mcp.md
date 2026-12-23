@@ -1,11 +1,11 @@
-# App Service `isolate` through MCP
+# Azure resource `isolate` through MCP
 
 The `isolate` operation is hosted by the existing ASP.NET Core MCP server. It is **not** a
 second REST service: App Service runs the control application in HTTP mode, clients call the
 `/mcp` MCP endpoint, and tool discovery exposes only `isolate` when it is enabled and authorized.
 Clients do not download an executable; they configure an HTTP MCP URL and OAuth authentication.
 
-The implementation does not deploy App Service or grant Azure write permission. The repository
+The implementation does not deploy the control App Service or grant Azure write permission. The repository
 contains the application integration, SQL migration, tests, and App Service-compatible
 `web.config`; infrastructure activation remains a separately approved deployment.
 
@@ -27,24 +27,26 @@ The output contains resource IDs only and no credentials.
 `isolate` manages an operation lifecycle on one MCP tool:
 
 1. `preview` resolves an IP or hostname against the latest complete PostgreSQL inventory generation,
-   or verifies a direct App Service resource ID with Azure Resource Manager (ARM).
+   or verifies a direct Web App, Function App, or Virtual Machine resource ID with Azure Resource Manager (ARM).
 2. `confirm` validates caller, approval, operation ID, and plan digest, then atomically queues the
    operation without waiting for Azure.
-3. `status` reads the operation result produced by the App Service PostgreSQL Worker.
+3. `status` reads the operation result produced by the PostgreSQL Worker.
 4. `cancel` atomically cancels an operation that remains `PendingApproval` or `Queued`.
 5. `query` returns the caller's operations for an exact IP address, hostname, or resource ID.
 
 The server:
 
-- publishes a plan for a `Microsoft.Web/sites` target confirmed by inventory or directly by ARM;
+- publishes a plan for a supported target confirmed by inventory or directly by ARM;
 - supports both Azure Web Apps and top-level Function Apps because both use
   `Microsoft.Web/sites`; the ARM baseline `kind` identifies the workload;
+- supports Virtual Machines by creating a dedicated deny-all NSG for each NIC and conditionally
+  associating it with that NIC;
 - rejects apps hosted in an App Service Environment (ASE) during preview and checks again before
   the worker writes to ARM;
 - rejects the protected Automation Account, PostgreSQL server, and control App Service;
 - requires explicit selection when an IP or hostname maps to multiple resources;
 - rejects stale inventory for IP and hostname lookup; direct resource IDs do not require inventory;
-- returns `already-isolated` when `publicNetworkAccess` is already `Disabled`;
+- returns `already-isolated` when App Service public access is already disabled;
 - records an audit preview in PostgreSQL but performs no Azure write;
 - binds confirmation to the authenticated caller, operation ID, plan digest, target, ticket, and
   baseline;
@@ -53,8 +55,8 @@ The server:
   have reached Azure; terminal operations cannot be cancelled;
 - scopes task queries to the authenticated caller and supports rendering the flat summary rows as
   a table in the MCP client;
-- changes only `properties.publicNetworkAccess` from `Enabled` to `Disabled` in the worker;
-- re-reads the resource after the write and records `Isolated` only when ARM reports `Disabled`;
+- changes only App Service public access, or VM NIC NSG associations, in the worker;
+- re-reads the resource after the write and records `Isolated` only after ARM verifies the requested state;
 - retries only bounded transient failures and never automatic rollback; unknown outcomes become
   `ManualRequired`.
 
@@ -66,17 +68,16 @@ Use separate principals:
 | --- | --- |
 | Inventory Automation identity | Azure subscription Reader; PostgreSQL inventory write role. |
 | MCP App Service control identity | PostgreSQL inventory read and operation audit write; no organization isolation role assignment. |
-| Dedicated isolation worker identity | `Microsoft.Web/sites/read` and `write` inherited from the approved production management group or test subscription. |
+| Dedicated isolation worker identity | App Service read/write, VM read, NIC read/write, and NSG read/write/join permissions inherited from the approved production management group or test subscription. |
 | Calling user or application | Entra MCP scopes/roles and incident-change authorization. |
 | Separate database administrator | Creates the control principal, schema, and grants; is never the control identity. |
 
 The assignment scope also contains the control plane. Azure RBAC cannot authorize only one property
-within a resource, so `Microsoft.Web/sites/write` can technically modify other site properties,
-including on the control App Service. Use a dedicated isolation worker identity, a separate
+within a resource, so `Microsoft.Web/sites/write` and NIC write can technically modify more than
+the fields changed by this service. Use a dedicated isolation worker identity, a separate
 high-privilege deployment pipeline, protected-resource configuration, and the
 [organization RBAC deployment](organization-rbac.md). The service rejects configured protected
-resources and restricts the PATCH body to `publicNetworkAccess`; these application guards are not
-Azure RBAC denials.
+resources and use conditional ARM writes; these application guards are not Azure RBAC denials.
 
 The control-plane deployment derives the Automation Account, PostgreSQL Flexible Server, and
 control App Service resource IDs and writes them to `Isolation:ProtectedResourceIds`. Operators can
@@ -115,7 +116,8 @@ As the separate database administrator, apply
 [`003-isolation-notifications.sql`](../infra/postgres/003-isolation-notifications.sql),
 [`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql),
 [`005-operation-management.sql`](../infra/postgres/005-operation-management.sql), and
-[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql), in order.
+[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql), and
+[`007-vm-isolation-baseline.sql`](../infra/postgres/007-vm-isolation-baseline.sql), in order.
 Migration 000 creates the `inventory.generations`, `inventory.mappings`, and
 `inventory.scan_log` prerequisites used by the Automation scanner.
 Run all migrations, including 003, for a fresh environment. Migration 004 is required before deploying
@@ -123,6 +125,8 @@ direct resource ID support, including on existing databases; direct operations s
 inventory generation ID. Migration 005 adds the `Cancelled` terminal status and caller-scoped
 lookup indexes. It must be applied before deploying the cancellation and query actions.
 Migration 006 adds the `Expired` terminal status and an index for background preview cleanup.
+Migration 007 adds the target resource type and JSON baseline state used to capture original NSG
+associations on every VM NIC.
 Then create the control App Service Entra principal as a non-administrator service identity and
 apply the minimum grants shown in the migrations.
 
@@ -152,6 +156,9 @@ Isolation__Enabled=true
 Isolation__PostgresHost=<server>.postgres.database.chinacloudapi.cn
 Isolation__PostgresDatabase=inventory
 Isolation__PostgresUsername=<control-postgres-principal-name>
+Isolation__ArmApiVersion=2024-04-01
+Isolation__ComputeArmApiVersion=2024-07-01
+Isolation__NetworkArmApiVersion=2024-05-01
 Isolation__ProtectedResourceIds__0=/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Automation/automationAccounts/<scanner>
 Isolation__ProtectedResourceIds__1=/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.DBforPostgreSQL/flexibleServers/<database-server>
 Isolation__ProtectedResourceIds__2=/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<control-app>
@@ -185,7 +192,7 @@ dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj `
 
 ### Preview
 
-Set `target` to an IP address, DNS hostname, or exact top-level Web App or Function App resource ID.
+Set `target` to an IP address, DNS hostname, or exact Web App, Function App, or Virtual Machine resource ID.
 An IP or hostname must match fresh inventory. A resource ID is read directly from ARM, even when it
 is absent from inventory; the preview reports this and remains subject to protected-resource checks,
 the hosting identity's Azure RBAC, approval, and baseline verification.
@@ -218,10 +225,14 @@ For direct resource ID lookup, for example:
 }
 ```
 
-If `selectedResourceId` is omitted, a single unambiguous Web App or Function App candidate can
+If `selectedResourceId` is omitted, a single unambiguous supported resource candidate can
 produce a plan. Multiple or protected candidates require a different selection and cannot be
 confirmed. Deployment slots (`Microsoft.Web/sites/slots`) are intentionally not supported by the
 current isolator.
+
+VM isolation is supported by attaching deny-all inbound and outbound NSGs to every NIC. Review the
+[VM NSG and rollback guide](vm-isolation.md) before enabling it; rollback is manual and is never
+executed by the service.
 
 For deployable Web App and Function App targets, see the
 [isolation target deployment guide](isolation-target-deployment.md).
@@ -342,13 +353,13 @@ The claim query serializes operations for the same `resource_id`, and a partial 
 prevents more than one active `Running` or `Verifying` lease for that resource. A crashed worker
 releases work automatically when its lease expires.
 
-For each claimed operation the worker reuses the same shared App Service ARM executor and
-PostgreSQL repository used by preview/status:
+For each claimed operation the worker reuses the App Service or VM ARM executor and PostgreSQL
+repository used by preview/status:
 
 1. Read ARM and verify that the resource still matches the preview baseline.
-2. If already `Disabled`, complete as `Isolated` without a duplicate PATCH.
-3. Set `Verifying`, PATCH only `properties.publicNetworkAccess`, and read back through ARM.
-4. Mark `Isolated` only after verified readback.
+2. If already isolated, complete as `Isolated` without duplicate writes.
+3. Set `Verifying`, apply the approved resource-specific network change, and read back through ARM.
+4. Mark `Isolated` only after all requested state is verified.
 5. Requeue a bounded set of transient errors with exponential backoff.
 6. Mark `ManualRequired` for drift, ambiguous readback, or unknown write outcome.
 7. Mark `Failed` for non-transient errors or exhausted attempts.
@@ -357,7 +368,7 @@ Enable **Always On** in App Service so idle starts do not stop the worker. At le
 instance must be running for queued work to progress; PostgreSQL leases make multiple instances
 safe.
 
-## Manual restore
+## Manual rollback
 
 The operation's `manualRollbackSteps` are:
 
@@ -377,6 +388,10 @@ az rest --method get `
   --url 'https://management.chinacloudapi.cn<site-resource-id>?api-version=2024-04-01' `
   --query properties.publicNetworkAccess -o tsv
 ```
+
+For VMs, the preview returns one NIC restoration command and one isolation-NSG deletion command
+per NIC. Follow the [VM-specific rollback guide](vm-isolation.md) and verify each NIC association
+before deleting its isolation NSG.
 
 Run restore only under a separate approval and incident procedure. Do not rerun the original
 confirmation to recover or roll back an operation.

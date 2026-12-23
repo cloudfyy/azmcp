@@ -18,6 +18,15 @@ The custom role contains only:
 
 - `Microsoft.Web/sites/read`
 - `Microsoft.Web/sites/write`
+- `Microsoft.Compute/virtualMachines/read`
+- `Microsoft.Network/networkInterfaces/read`
+- `Microsoft.Network/networkInterfaces/write`
+- `Microsoft.Network/networkSecurityGroups/read`
+- `Microsoft.Network/networkSecurityGroups/write`
+- `Microsoft.Network/networkSecurityGroups/join/action`
+
+Manual VM rollback also requires an operator with `Microsoft.Network/networkSecurityGroups/delete`;
+that action is intentionally not granted to the isolation worker.
 
 ## Initialize variables
 
@@ -126,6 +135,6 @@ az role assignment list `
   --output json
 ```
 
-The role grant covers every Web App and Function App below the management group. Keep the control
+The role grant covers App Services, VMs, NICs, and NSGs below the management group. Keep the control
 plane in the protected-resource configuration and review inherited assignments before rollout.
 

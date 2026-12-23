@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Azmcp.Server.Models;
 
 namespace Azmcp.Server.Services;
@@ -6,6 +7,7 @@ public sealed class IsolationOperationProcessor(
     IsolationSettings settings,
     IIsolationRepository repository,
     IAppServiceIsolationExecutor executor,
+    IVirtualMachineIsolationExecutor virtualMachineExecutor,
     ILogger<IsolationOperationProcessor> logger) : IIsolationOperationProcessor
 {
     private const string Disabled = "Disabled";
@@ -37,6 +39,12 @@ public sealed class IsolationOperationProcessor(
                 IsolationOperationStatus.Failed,
                 $"Maximum worker attempts ({settings.WorkerMaxAttempts}) exceeded without verification.",
                 cancellationToken);
+            return;
+        }
+
+        if (operation.TargetResourceType == IsolationTargetType.VirtualMachine)
+        {
+            await ProcessVirtualMachineAsync(operation, cancellationToken);
             return;
         }
 
@@ -173,6 +181,282 @@ public sealed class IsolationOperationProcessor(
             operation,
             IsolationOperationStatus.ManualRequired,
             "PATCH returned success but ARM readback did not report publicNetworkAccess=Disabled.",
+            cancellationToken);
+    }
+
+    private async Task ProcessVirtualMachineAsync(
+        IsolationOperation operation,
+        CancellationToken cancellationToken)
+    {
+        VirtualMachineBaseline? plannedBaseline;
+        try
+        {
+            plannedBaseline = operation.BaselineStateJson is null
+                ? null
+                : JsonSerializer.Deserialize(
+                    operation.BaselineStateJson,
+                    AzmcpJsonContext.Default.VirtualMachineBaseline);
+        }
+        catch (JsonException)
+        {
+            plannedBaseline = null;
+        }
+
+        if (plannedBaseline is null
+            || plannedBaseline.NetworkInterfaces.Length == 0
+            || !AzureResourceId.Normalize(plannedBaseline.ResourceId).Equals(
+                AzureResourceId.Normalize(operation.ResourceId),
+                StringComparison.Ordinal))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "The persisted Virtual Machine NIC baseline is missing or invalid; no isolation write was attempted.",
+                cancellationToken);
+            return;
+        }
+
+        VirtualMachineBaseline current;
+        try
+        {
+            current = await virtualMachineExecutor.ReadBaselineAsync(
+                operation.ResourceId,
+                operation.OperationId,
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            if (IsTransient(exception))
+            {
+                await RetryOrFailAsync(operation, exception, cancellationToken);
+            }
+            else
+            {
+                await CompleteAsync(
+                    operation,
+                    IsolationOperationStatus.Failed,
+                    $"Pre-write VM/NIC ARM read failed ({SafeError(exception)}); no isolation write was attempted.",
+                    cancellationToken);
+            }
+
+            return;
+        }
+
+        if (!AzureResourceId.Normalize(current.ResourceId).Equals(
+                AzureResourceId.Normalize(operation.ResourceId),
+                StringComparison.Ordinal))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "ARM readback returned a different Virtual Machine resource.",
+                cancellationToken);
+            return;
+        }
+
+        try
+        {
+            if (await virtualMachineExecutor.IsIsolatedAsync(plannedBaseline, cancellationToken))
+            {
+                await CompleteAsync(
+                    operation,
+                    IsolationOperationStatus.Isolated,
+                    $"ARM already verifies deny-all NSGs on all {plannedBaseline.NetworkInterfaces.Length} NIC(s); no duplicate association update was attempted.",
+                    cancellationToken);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            if (IsTransient(exception))
+            {
+                await RetryOrFailAsync(operation, exception, cancellationToken);
+            }
+            else
+            {
+                await CompleteAsync(
+                    operation,
+                    IsolationOperationStatus.Failed,
+                    $"Pre-write VM isolation verification failed ({SafeError(exception)}); no isolation write was attempted.",
+                    cancellationToken);
+            }
+
+            return;
+        }
+
+        if (!current.Hash.Equals(operation.BaselineHash, StringComparison.Ordinal))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "The VM/NIC topology or original NSG association drifted after preview; no isolation write was attempted.",
+                cancellationToken);
+            return;
+        }
+
+        var updatedBaseline = plannedBaseline with
+        {
+            NetworkInterfaces = plannedBaseline.NetworkInterfaces
+                .Select(planned =>
+                {
+                    var currentNic = current.NetworkInterfaces.FirstOrDefault(
+                        nic => AzureResourceId.Normalize(nic.ResourceId).Equals(
+                            AzureResourceId.Normalize(planned.ResourceId),
+                            StringComparison.Ordinal));
+                    return currentNic is null
+                        ? planned
+                        : planned with { ETag = currentNic.ETag };
+                })
+                .ToArray()
+        };
+        if (updatedBaseline.NetworkInterfaces.Any(nic => string.IsNullOrWhiteSpace(nic.ETag)))
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                "A NIC ETag is unavailable; no unconditional association update was attempted.",
+                cancellationToken);
+            return;
+        }
+
+        var leaseExpiresAt = DateTimeOffset.UtcNow.AddSeconds(settings.WorkerLeaseDurationSeconds);
+        if (!await repository.BeginVerifyingAsync(
+                operation.OperationId,
+                operation.LeaseOwner!,
+                leaseExpiresAt,
+                cancellationToken))
+        {
+            logger.LogWarning(
+                "Isolation lease was lost before NIC updates. OperationId={OperationId}",
+                operation.OperationId);
+            return;
+        }
+
+        try
+        {
+            await virtualMachineExecutor.ApplyIsolationAsync(updatedBaseline, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            await ReconcileVirtualMachineWriteFailureAsync(
+                operation,
+                plannedBaseline,
+                exception,
+                cancellationToken);
+            return;
+        }
+
+        try
+        {
+            if (await virtualMachineExecutor.IsIsolatedAsync(plannedBaseline, cancellationToken))
+            {
+                await CompleteAsync(
+                    operation,
+                    IsolationOperationStatus.Isolated,
+                    $"ARM readback verified deny-all NSGs on all {plannedBaseline.NetworkInterfaces.Length} NIC(s).",
+                    cancellationToken);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                $"NIC updates completed but VM isolation verification was unavailable ({SafeError(exception)}); use the manual rollback steps if required.",
+                cancellationToken);
+            return;
+        }
+
+        await CompleteAsync(
+            operation,
+            IsolationOperationStatus.ManualRequired,
+            "NIC updates completed but ARM readback did not verify deny-all NSGs on every NIC; use the manual rollback steps if required.",
+            cancellationToken);
+    }
+
+    private async Task ReconcileVirtualMachineWriteFailureAsync(
+        IsolationOperation operation,
+        VirtualMachineBaseline plannedBaseline,
+        Exception writeException,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await virtualMachineExecutor.IsIsolatedAsync(plannedBaseline, cancellationToken))
+            {
+                await CompleteAsync(
+                    operation,
+                    IsolationOperationStatus.Isolated,
+                    $"NIC update reported {SafeError(writeException)}, but ARM verified deny-all NSGs on every NIC.",
+                    cancellationToken);
+                return;
+            }
+
+            var current = await virtualMachineExecutor.ReadBaselineAsync(
+                operation.ResourceId,
+                operation.OperationId,
+                cancellationToken);
+            if (!current.Hash.Equals(operation.BaselineHash, StringComparison.Ordinal))
+            {
+                await CompleteAsync(
+                    operation,
+                    IsolationOperationStatus.ManualRequired,
+                    "A NIC update failed after the VM/NIC state changed; do not retry automatically. Use the manual rollback steps to restore the captured NSG associations.",
+                    cancellationToken);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception readbackException)
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                $"NIC update result is unknown: write {SafeError(writeException)}, readback {SafeError(readbackException)}. Use the manual rollback steps if isolation was partially applied.",
+                cancellationToken);
+            return;
+        }
+
+        if (writeException is ArmRequestException { Status: 409 or 412 })
+        {
+            await CompleteAsync(
+                operation,
+                IsolationOperationStatus.ManualRequired,
+                $"A NIC update was rejected by an ARM concurrency condition ({SafeError(writeException)}); reconcile the target.",
+                cancellationToken);
+            return;
+        }
+
+        if (IsTransient(writeException))
+        {
+            await RetryOrFailAsync(operation, writeException, cancellationToken);
+            return;
+        }
+
+        await CompleteAsync(
+            operation,
+            IsolationOperationStatus.Failed,
+            $"NIC update failed ({SafeError(writeException)}) and ARM confirmed the original NIC associations remain unchanged.",
             cancellationToken);
     }
 

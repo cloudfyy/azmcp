@@ -166,6 +166,7 @@ public static class ServerHost
         services.AddSingleton<IIsolationRepository, PostgresIsolationRepository>();
         services.AddSingleton<IsolationNotificationFactory>();
         services.AddSingleton<IAppServiceIsolationExecutor, AppServiceIsolationExecutor>();
+        services.AddSingleton<IVirtualMachineIsolationExecutor, VirtualMachineIsolationExecutor>();
         services.AddSingleton<IIsolationOperationProcessor, IsolationOperationProcessor>();
         if (isolationSettings.Enabled && isolationSettings.WorkerEnabled && !options.ReadOnly)
         {

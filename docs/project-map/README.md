@@ -9,10 +9,10 @@
 
 ## 一句话定位
 
-`azmcp` 是一个面向 Azure Web App 和 Function App 的应急公网隔离控制面。调用者通过
+`azmcp` 是一个面向 Azure Web App、Function App 和 Virtual Machine 的应急网络隔离控制面。调用者通过
 受 Microsoft Entra 保护的 MCP `isolate` 工具提交事件上下文；系统先生成可审计预览，
-经显式批准后异步把目标的 `properties.publicNetworkAccess` 从 `Enabled` 改为
-`Disabled`，并通过 ARM 回读验证结果。
+经显式批准后异步禁用应用公网访问，或为 VM 的所有 NIC 附加入站/出站 deny-all NSG，
+并通过 ARM 回读验证结果。
 
 ## 阅读导航
 

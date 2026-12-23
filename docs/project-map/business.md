@@ -2,7 +2,7 @@
 
 ## 业务问题
 
-当 Azure Web App 或 Function App 暴露在公网且需要紧急止血时，直接由人工执行 Azure
+当 Azure Web App、Function App 或 VM 暴露在公网且需要紧急止血时，直接由人工执行 Azure
 写操作容易出现以下风险：
 
 - 目标由 IP 或域名描述，难以快速、可靠地定位到 Azure 资源；
@@ -20,11 +20,11 @@
 | 目标 | 系统能力 |
 | --- | --- |
 | 快速定位公网资产 | Automation 定期生成 IP、域名到 Azure 资源的库存映射 |
-| 降低误操作风险 | 多候选强制选择、控制面资源保护、仅支持 `Microsoft.Web/sites` |
+| 降低误操作风险 | 多候选强制选择、控制面资源保护、仅支持明确列出的 Web App、Function App 和 VM |
 | 保证批准内容不漂移 | 计划摘要绑定操作 ID、调用者、目标、事件单、基线与有效期 |
 | 避免阻塞调用者 | `confirm` 只原子入队，Worker 在后台执行 Azure 写操作 |
-| 给出可信结果 | PATCH 后必须 ARM 回读为 `Disabled` 才标记 `Isolated` |
-| 支持恢复与审计 | 保存人工恢复步骤、操作状态、错误、时间戳和安全日志 |
+| 给出可信结果 | ARM 回读确认应用访问已禁用或所有 VM NIC 已关联 deny-all NSG 后才标记 `Isolated` |
+| 支持恢复与审计 | 保存人工回退步骤、NIC 原 NSG 基线、操作状态、错误、时间戳和安全日志 |
 | 通知相关方 | 可选地通过 Microsoft Graph 向事件邮箱或邮件组发送终态通知 |
 
 ## 参与者与职责

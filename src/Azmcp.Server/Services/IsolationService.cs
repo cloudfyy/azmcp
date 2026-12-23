@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Azmcp.Server.Authentication;
 using Azmcp.Server.Models;
 
@@ -10,6 +11,7 @@ public sealed class IsolationService(
     IsolationSettings settings,
     IIsolationRepository repository,
     IAppServiceIsolationExecutor executor,
+    IVirtualMachineIsolationExecutor virtualMachineExecutor,
     ILogger<IsolationService> logger) : IIsolationService
 {
     private const string Field = "properties.publicNetworkAccess";
@@ -39,7 +41,7 @@ public sealed class IsolationService(
         Guid? inventoryGenerationId = null;
         IsolationCandidate[] candidates;
         IsolationCandidate? selected;
-        var directResourceId = AzureResourceId.TryValidateWebSite(options.Target!);
+        var directResourceId = AzureResourceId.TryValidateIsolationTarget(options.Target!);
         if (directResourceId)
         {
             var resourceId = AzureResourceId.Normalize(options.Target!);
@@ -98,8 +100,20 @@ public sealed class IsolationService(
         if (!selected.Supported)
         {
             throw new ToolInputException(
-                "The selected candidate is protected control infrastructure or is not a supported Web App or Function App site.",
+                "The selected candidate is protected control infrastructure or is not a supported Web App, Function App, or Virtual Machine.",
                 403);
+        }
+
+        if (AzureResourceId.TryValidateVirtualMachine(selected.ResourceId))
+        {
+            return await PreviewVirtualMachineAsync(
+                options,
+                actorId,
+                inventoryGenerationId,
+                candidates,
+                selected,
+                directResourceId,
+                cancellationToken);
         }
 
         var baseline = await executor.ReadBaselineAsync(selected.ResourceId, cancellationToken);
@@ -219,6 +233,133 @@ public sealed class IsolationService(
             plan,
             $"Confirm with: APPROVE {operationId:D} {planDigest}",
             rollbackSteps);
+    }
+
+    private async Task<IsolateResult> PreviewVirtualMachineAsync(
+        IsolateOptions options,
+        string actorId,
+        Guid? inventoryGenerationId,
+        IsolationCandidate[] candidates,
+        IsolationCandidate selected,
+        bool directResourceId,
+        CancellationToken cancellationToken)
+    {
+        var operationId = Guid.NewGuid();
+        var baseline = await virtualMachineExecutor.ReadBaselineAsync(
+            selected.ResourceId,
+            operationId,
+            cancellationToken);
+        if (!string.Equals(
+                AzureResourceId.Normalize(baseline.ResourceId),
+                selected.ResourceId,
+                StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("ARM returned a different Virtual Machine than requested.");
+        }
+
+        if (baseline.NetworkInterfaces.Length == 0
+            || baseline.NetworkInterfaces.Any(nic => string.IsNullOrWhiteSpace(nic.ETag)))
+        {
+            throw new ToolInputException(
+                "Every Virtual Machine NIC must have a readable ETag and be included in the baseline.",
+                409);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var expiresAt = now.Add(settings.PreviewLifetime);
+        var field = "networkInterfaces[*].properties.networkSecurityGroup.id";
+        var proposedValue = $"Attach deny-all inbound/outbound NSGs to all {baseline.NetworkInterfaces.Length} NIC(s)";
+        var currentValue = $"Preserve original NSG association on all {baseline.NetworkInterfaces.Length} NIC(s)";
+        var baselineStateJson = JsonSerializer.Serialize(
+            baseline,
+            AzmcpJsonContext.Default.VirtualMachineBaseline);
+        var rollbackSteps = BuildVirtualMachineRollbackSteps(baseline);
+        var planDigest = HashPlan(
+            operationId,
+            inventoryGenerationId,
+            actorId,
+            options.Target!,
+            options.Hostname,
+            options.Port,
+            options.Path,
+            options.Ticket!,
+            selected.ResourceId,
+            field,
+            baseline.Hash,
+            proposedValue,
+            expiresAt);
+        var plan = new IsolationPreviewPlan(
+            operationId,
+            inventoryGenerationId,
+            options.Target!,
+            options.Ticket!,
+            selected.ResourceId,
+            field,
+            currentValue,
+            proposedValue,
+            baseline.Hash,
+            planDigest,
+            expiresAt,
+            rollbackSteps);
+        var operation = new IsolationOperation(
+            operationId,
+            inventoryGenerationId,
+            actorId,
+            options.Target!,
+            options.Hostname,
+            options.Port,
+            options.Path,
+            options.Ticket!,
+            selected.ResourceId,
+            "NotApplicable",
+            "NotApplicable",
+            null,
+            baseline.Hash,
+            planDigest,
+            IsolationOperationStatus.PendingApproval,
+            now,
+            expiresAt,
+            null,
+            null,
+            rollbackSteps,
+            TargetResourceType: IsolationTargetType.VirtualMachine,
+            BaselineStateJson: baselineStateJson);
+        await repository.CreatePreviewAsync(operation, cancellationToken);
+        logger.LogInformation(
+            "VM isolation preview created. OperationId={OperationId} TargetResourceId={TargetResourceId} NicCount={NicCount}",
+            operationId, selected.ResourceId, baseline.NetworkInterfaces.Length);
+
+        return new IsolateResult(
+            "preview",
+            "ready-for-confirmation",
+            operationId,
+            options.Target,
+            candidates,
+            directResourceId ? ["Resource ID was verified against ARM without inventory confirmation."] : [],
+            plan,
+            $"Confirm with: APPROVE {operationId:D} {planDigest}",
+            rollbackSteps);
+    }
+
+    private static string[] BuildVirtualMachineRollbackSteps(VirtualMachineBaseline baseline)
+    {
+        var steps = new List<string>
+        {
+            "Run only after separate approval; this service never executes the rollback commands.",
+            "Restore each NIC's original NSG association before deleting the isolation NSGs."
+        };
+        foreach (var nic in baseline.NetworkInterfaces)
+        {
+            steps.Add(nic.ExistingNetworkSecurityGroupId is null
+                ? $"az network nic update --ids '{nic.ResourceId}' --remove networkSecurityGroup"
+                : $"az network nic update --ids '{nic.ResourceId}' --network-security-group '{nic.ExistingNetworkSecurityGroupId}'");
+            steps.Add(
+                $"az network nsg delete --ids '{nic.IsolationNetworkSecurityGroupId}'");
+            steps.Add(
+                $"az network nic show --ids '{nic.ResourceId}' --query networkSecurityGroup.id --output tsv");
+        }
+
+        return steps.ToArray();
     }
 
     private async Task<IsolateResult> ConfirmAsync(
@@ -548,7 +689,7 @@ public sealed class IsolationService(
             {
                 var resourceId = group.Key;
                 var protectedResource = settings.IsProtectedResource(resourceId);
-                var supported = AzureResourceId.TryValidateWebSite(resourceId)
+                var supported = AzureResourceId.TryValidateIsolationTarget(resourceId)
                     && !protectedResource;
                 return new IsolationCandidate(
                     resourceId,

@@ -33,6 +33,24 @@ public sealed record AppServiceBaseline(
     string Hash,
     bool IsAppServiceEnvironment);
 
+public sealed record VirtualMachineBaseline(
+    string ResourceId,
+    string Hash,
+    VirtualMachineNicBaseline[] NetworkInterfaces);
+
+public sealed record VirtualMachineNicBaseline(
+    string ResourceId,
+    string Location,
+    string? ETag,
+    string? ExistingNetworkSecurityGroupId,
+    string IsolationNetworkSecurityGroupId);
+
+public static class IsolationTargetType
+{
+    public const string AppService = "AppService";
+    public const string VirtualMachine = "VirtualMachine";
+}
+
 public sealed record IsolationPreviewPlan(
     Guid OperationId,
     Guid? InventoryGenerationId,
@@ -75,7 +93,9 @@ public sealed record IsolationOperation(
     DateTimeOffset? NextAttemptAt = null,
     string? LastError = null,
     string? LeaseOwner = null,
-    DateTimeOffset? LeaseExpiresAt = null)
+    DateTimeOffset? LeaseExpiresAt = null,
+    string TargetResourceType = IsolationTargetType.AppService,
+    string? BaselineStateJson = null)
 {
     public const string PreviewExpiredOutcome = "Preview expired before confirmation.";
 

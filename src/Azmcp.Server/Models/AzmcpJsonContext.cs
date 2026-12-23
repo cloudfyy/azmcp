@@ -11,6 +11,7 @@ namespace Azmcp.Server.Models;
 [JsonSerializable(typeof(IsolationPreviewPlan))]
 [JsonSerializable(typeof(IsolationOperationSummary))]
 [JsonSerializable(typeof(IsolationNotification))]
+[JsonSerializable(typeof(VirtualMachineBaseline))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(ToolErrorResult))]
 [JsonSourceGenerationOptions(

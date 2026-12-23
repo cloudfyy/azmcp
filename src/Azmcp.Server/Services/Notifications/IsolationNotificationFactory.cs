@@ -27,6 +27,11 @@ public sealed class IsolationNotificationFactory(IsolationSettings settings)
         var subject = string.IsNullOrWhiteSpace(notification.SubjectPrefix)
             ? $"{status}: {subjectTicket}"
             : $"{notification.SubjectPrefix} {status}: {subjectTicket}";
+        var requestedAction = publicNetworkAccessBefore.Equals(
+            "NotApplicable",
+            StringComparison.Ordinal)
+                ? "Attach deny-all inbound and outbound NSGs to every Virtual Machine NIC."
+                : $"Change {resourceId} from publicNetworkAccess={publicNetworkAccessBefore} to Disabled.";
         var body = $$"""
             Emergency isolation operation completed.
 
@@ -38,7 +43,7 @@ public sealed class IsolationNotificationFactory(IsolationSettings settings)
             Completed: {{completedAt.UtcDateTime:O}}
 
             Requested action:
-            - Change {{resourceId}} from publicNetworkAccess={{publicNetworkAccessBefore}} to Disabled.
+            - {{requestedAction}}
             - Worker outcome: {{status}}.
 
             Summary:

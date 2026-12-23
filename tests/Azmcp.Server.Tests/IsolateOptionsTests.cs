@@ -8,6 +8,8 @@ public sealed class IsolateOptionsTests
 {
     private const string ResourceId =
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test";
+    private const string VirtualMachineResourceId =
+        "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Compute/virtualMachines/vm-test";
 
     [Fact]
     public void PreviewAcceptsBoundedIncidentContext()
@@ -32,6 +34,16 @@ public sealed class IsolateOptionsTests
 
         Assert.Equal(ResourceId, options.Target);
         Assert.Null(options.SelectedResourceId);
+    }
+
+    [Fact]
+    public void PreviewAcceptsDirectVirtualMachineResourceId()
+    {
+        var options = Parse($$"""
+            {"action":"preview","target":"{{VirtualMachineResourceId}}","ticket":"INC-42"}
+            """);
+
+        Assert.Equal(VirtualMachineResourceId, options.Target);
     }
 
     [Fact]

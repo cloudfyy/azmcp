@@ -16,6 +16,15 @@ The custom role contains only:
 
 - `Microsoft.Web/sites/read`
 - `Microsoft.Web/sites/write`
+- `Microsoft.Compute/virtualMachines/read`
+- `Microsoft.Network/networkInterfaces/read`
+- `Microsoft.Network/networkInterfaces/write`
+- `Microsoft.Network/networkSecurityGroups/read`
+- `Microsoft.Network/networkSecurityGroups/write`
+- `Microsoft.Network/networkSecurityGroups/join/action`
+
+Manual VM rollback also requires an operator with `Microsoft.Network/networkSecurityGroups/delete`;
+that action is intentionally not granted to the isolation worker.
 
 ## Initialize variables
 
@@ -121,7 +130,7 @@ az role assignment list `
   --output json
 ```
 
-The role grant covers every Web App and Function App in the test subscription. If that
+The role grant covers every App Service, VM, NIC, and NSG in the test subscription. If that
 subscription inherits production access from a parent management group, the test role does not
 narrow the inherited permissions.
 

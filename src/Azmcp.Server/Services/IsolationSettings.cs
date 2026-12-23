@@ -21,7 +21,9 @@ public sealed record IsolationSettings(
     int WorkerMaxAttempts = 3,
     int WorkerRetryBaseSeconds = 5,
     int WorkerRetryMaxSeconds = 60,
-    NotificationSettings? Notification = null)
+    NotificationSettings? Notification = null,
+    string ComputeArmApiVersion = "2024-07-01",
+    string NetworkArmApiVersion = "2024-05-01")
 {
     private static readonly Regex ApiVersionPattern =
         new(@"^\d{4}-\d{2}-\d{2}(-preview)?$", RegexOptions.CultureInvariant);
@@ -33,6 +35,10 @@ public sealed record IsolationSettings(
         var database = configuration["Isolation:PostgresDatabase"]?.Trim() ?? "inventory";
         var username = configuration["Isolation:PostgresUsername"]?.Trim() ?? string.Empty;
         var apiVersion = configuration["Isolation:ArmApiVersion"]?.Trim() ?? "2024-04-01";
+        var computeApiVersion =
+            configuration["Isolation:ComputeArmApiVersion"]?.Trim() ?? "2024-07-01";
+        var networkApiVersion =
+            configuration["Isolation:NetworkArmApiVersion"]?.Trim() ?? "2024-05-01";
         var maxAgeMinutes = ReadPositiveInt(configuration, "Isolation:MaxInventoryAgeMinutes", 60);
         var previewMinutes = ReadPositiveInt(configuration, "Isolation:PreviewLifetimeMinutes", 10);
         var protectedResources = configuration.GetSection("Isolation:ProtectedResourceIds")
@@ -61,7 +67,9 @@ public sealed record IsolationSettings(
             ReadPositiveInt(configuration, "Isolation:WorkerMaxAttempts", 3),
             ReadPositiveInt(configuration, "Isolation:WorkerRetryBaseSeconds", 5),
             ReadPositiveInt(configuration, "Isolation:WorkerRetryMaxSeconds", 60),
-            NotificationSettings.Load(configuration));
+            NotificationSettings.Load(configuration),
+            computeApiVersion,
+            networkApiVersion);
         settings.Validate(configuration["AzureAuth:Strategy"]);
         return settings;
     }
@@ -128,9 +136,12 @@ public sealed record IsolationSettings(
                 "Isolation protected resources must include the Automation Account, PostgreSQL Flexible Server, and control App Service.");
         }
 
-        if (!ApiVersionPattern.IsMatch(ArmApiVersion))
+        if (!ApiVersionPattern.IsMatch(ArmApiVersion)
+            || !ApiVersionPattern.IsMatch(ComputeArmApiVersion)
+            || !ApiVersionPattern.IsMatch(NetworkArmApiVersion))
         {
-            throw new ToolInputException("Isolation:ArmApiVersion must be an Azure ARM date version.");
+            throw new ToolInputException(
+                "Isolation ARM API version settings must be Azure ARM date versions.");
         }
 
         if (WorkerRetryBaseSeconds > WorkerRetryMaxSeconds)

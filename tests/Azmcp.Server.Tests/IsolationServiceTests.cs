@@ -17,6 +17,8 @@ public sealed class IsolationServiceTests
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/app-test-two";
     private const string FunctionResourceId =
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Web/sites/func-test";
+    private const string VirtualMachineResourceId =
+        "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Compute/virtualMachines/vm-test";
     private const string ControlAppResourceId =
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control";
     private const string AutomationResourceId =
@@ -261,6 +263,54 @@ public sealed class IsolationServiceTests
                 TestContext.Current.CancellationToken));
 
         await repository.DidNotReceiveWithAnyArgs().CreatePreviewAsync(null!, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task VirtualMachinePreviewPersistsNicBaselineAndManualRollbackCommands()
+    {
+        var virtualMachineExecutor = Substitute.For<IVirtualMachineIsolationExecutor>();
+        var (service, repository, _) = CreateService(virtualMachineExecutor: virtualMachineExecutor);
+        var nicId =
+            "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/networkInterfaces/vm-test-nic";
+        var originalNsgId =
+            "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/networkSecurityGroups/original-nsg";
+        var baseline = new VirtualMachineBaseline(
+            VirtualMachineResourceId.ToLowerInvariant(),
+            BaselineHash,
+            [
+                new VirtualMachineNicBaseline(
+                    nicId,
+                    "chinanorth3",
+                    "\"nic-etag\"",
+                    originalNsgId,
+                    $"{nicId[..nicId.IndexOf("/providers/", StringComparison.Ordinal)]}/providers/Microsoft.Network/networkSecurityGroups/azmcp-vmiso-operation-0")
+            ]);
+        virtualMachineExecutor.ReadBaselineAsync(
+                VirtualMachineResourceId.ToLowerInvariant(),
+                Arg.Any<Guid>(),
+                Arg.Any<CancellationToken>())
+            .Returns(baseline);
+        IsolationOperation? stored = null;
+        repository.CreatePreviewAsync(
+                Arg.Do<IsolationOperation>(operation => stored = operation),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        var result = await service.ExecuteAsync(
+            Preview() with { Target = VirtualMachineResourceId },
+            Actor,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("ready-for-confirmation", result.Status);
+        Assert.Equal("networkInterfaces[*].properties.networkSecurityGroup.id", result.Plan!.Field);
+        Assert.Equal(IsolationTargetType.VirtualMachine, stored!.TargetResourceType);
+        Assert.NotNull(stored.BaselineStateJson);
+        Assert.Contains(result.ManualRollbackSteps,
+            step => step.Contains(originalNsgId, StringComparison.Ordinal));
+        Assert.Contains(result.ManualRollbackSteps,
+            step => step.StartsWith("az network nsg delete", StringComparison.Ordinal));
+        await repository.DidNotReceiveWithAnyArgs()
+            .GetLatestLookupAsync(null!, CancellationToken.None);
     }
 
     [Fact]
@@ -754,10 +804,12 @@ public sealed class IsolationServiceTests
         IsolationService Service,
         IIsolationRepository Repository,
         IAppServiceIsolationExecutor Executor) CreateService(
-        string[]? protectedResourceIds = null)
+        string[]? protectedResourceIds = null,
+        IVirtualMachineIsolationExecutor? virtualMachineExecutor = null)
     {
         var repository = Substitute.For<IIsolationRepository>();
         var executor = Substitute.For<IAppServiceIsolationExecutor>();
+        virtualMachineExecutor ??= Substitute.For<IVirtualMachineIsolationExecutor>();
         var cloud = AzureCloudSettings.Load(new ConfigurationBuilder().Build());
         var settings = new IsolationSettings(
             true,
@@ -778,6 +830,7 @@ public sealed class IsolationServiceTests
                 settings,
                 repository,
                 executor,
+                virtualMachineExecutor,
                 NullLogger<IsolationService>.Instance),
             repository,
             executor);

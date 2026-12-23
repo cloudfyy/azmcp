@@ -317,8 +317,9 @@ public sealed class IsolateCommand(
     {
         Name = ToolName,
         Description = """
-            Previews, confirms, queries, or cancels isolation of an Azure Web App or Function App target
-            hosted outside an App Service Environment (ASE). ASE-hosted apps are not supported.
+            Previews, confirms, queries, or cancels isolation of an Azure Web App, Function App, or Virtual Machine.
+            ASE-hosted apps are not supported. Virtual Machines are isolated by attaching deny-all
+            inbound and outbound NSGs to every NIC.
             A preview performs no Azure writes, records an audit preview in PostgreSQL, checks the
             latest complete inventory generation for IP or hostname targets, or verifies a direct
             resource ID against Azure ARM without inventory confirmation. It returns candidates plus
@@ -326,18 +327,18 @@ public sealed class IsolateCommand(
             Confirm requires the exact operation ID and plan digest. When the client does not provide
             the confirmation text, the server returns ApprovalRequired for elicitation or explicit
             confirmation fallback. A confirmed operation is queued in PostgreSQL and processed
-            asynchronously by the App Service worker. Use action=status with the original operation ID
+            asynchronously by the isolation worker. Use action=status with the original operation ID
             to observe PendingApproval, Queued, Running, Verifying, Expired, Cancelled, Isolated,
             Failed, or ManualRequired. action=cancel rejects expired, started, or completed operations
             and atomically cancels only unexpired PendingApproval or Queued operations. action=query
             searches the caller's own operations by IP address, hostname, or exact resource ID and
             returns a flat operations array suitable for table display.
-            The worker rechecks the ARM baseline before setting only properties.publicNetworkAccess
-            to Disabled, then verifies it with ARM readback. It never executes rollback.
+            The worker rechecks the ARM baseline before changing App Service publicNetworkAccess or
+            attaching VM isolation NSGs, then verifies the result with ARM readback. It never executes rollback.
             """,
         Annotations = new ToolAnnotations
         {
-            Title = "Manage Azure Web and Function App Isolation Tasks",
+            Title = "Manage Azure Resource Isolation Tasks",
             ReadOnlyHint = false,
             DestructiveHint = true,
             IdempotentHint = true,
@@ -354,7 +355,7 @@ public sealed class IsolateCommand(
                     "action": { "const": "preview" },
                     "target": {
                       "type": "string",
-                      "description": "IP address or DNS hostname to resolve from inventory, or the exact Azure Web App or Function App resource ID to verify directly with ARM.",
+                      "description": "IP address or DNS hostname to resolve from inventory, or the exact Azure Web App, Function App, or Virtual Machine resource ID to verify directly with ARM.",
                       "minLength": 1,
                       "maxLength": 2048
                     },
@@ -381,7 +382,7 @@ public sealed class IsolateCommand(
                     },
                     "selectedResourceId": {
                       "type": "string",
-                      "description": "Exact Microsoft.Web/sites Web App or Function App resource ID selected from the returned candidates."
+                      "description": "Exact Web App, Function App, or Virtual Machine resource ID selected from the returned candidates."
                     }
                   },
                   "required": ["action", "target", "ticket"],
@@ -447,7 +448,7 @@ public sealed class IsolateCommand(
                     "action": { "const": "query" },
                     "target": {
                       "type": "string",
-                      "description": "Exact IP address, DNS hostname, or top-level Web App or Function App resource ID to search.",
+                      "description": "Exact IP address, DNS hostname, or Web App, Function App, or Virtual Machine resource ID to search.",
                       "minLength": 1,
                       "maxLength": 2048
                     },

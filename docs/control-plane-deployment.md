@@ -154,8 +154,9 @@ Apply the PostgreSQL migrations in numeric order, beginning with
 `001` through `003`, followed by
 [`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql),
 [`005-operation-management.sql`](../infra/postgres/005-operation-management.sql) and
-[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql). Run all `000` through
-`006` migrations for a fresh environment. A database
+[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql), and
+[`007-vm-isolation-baseline.sql`](../infra/postgres/007-vm-isolation-baseline.sql). Run all `000` through
+`007` migrations for a fresh environment. A database
 administrator must then create the App Service managed-identity principal and apply the minimum
 grants. Follow [Configure the App Service PostgreSQL principal](postgres-control-principal.md) for
 the exact principal name, object ID, SQL, and verification commands. Use the generated Web App name
@@ -530,8 +531,8 @@ The control-plane template never defines an isolation role or grants target acce
 application deployment identity from silently creating a broad management group role assignment.
 
 Deploy the role definition and role assignment as two separate governance operations using the
-[organization RBAC guide](organization-rbac.md). The role contains only
-`Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`. Its definition can be created once at
+[organization RBAC guide](organization-rbac.md). The resource-isolation role contains only the
+documented App Service, VM, NIC, and NSG actions. Its definition can be created once at
 the approved production management group or the test subscription. Assign it separately at the
 same scope. The production management group must not be Tenant Root.
 

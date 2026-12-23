@@ -268,8 +268,9 @@ the [organization RBAC guide](organization-rbac.md) to:
 2. assign it separately at that same scope; and
 3. assign it only to the dedicated isolation worker managed identity.
 
-The custom role contains only `Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`. Do not use
-Website Contributor, Contributor, or Owner as a convenience shortcut. The assignment also covers
+The resource-isolation custom role contains the App Service and VM/NIC/NSG actions documented in
+[organization-rbac.md](organization-rbac.md). Do not use Website Contributor, Network Contributor,
+Contributor, or Owner as a convenience shortcut. The assignment also covers
 the control plane; review the associated risks and protected-resource configuration first.
 
 Verify with the commands in [organization-rbac.md](organization-rbac.md). A successful role

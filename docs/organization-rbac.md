@@ -5,8 +5,8 @@ grants no access by itself; a separate role assignment grants access to the isol
 
 | Environment | Definition and assignment scope | Default role name |
 | --- | --- | --- |
-| Production | Approved management group containing both control-plane and managed subscriptions | `Azmcp App Service Isolation Operator` |
-| Test | Subscription containing both control-plane and managed resource groups | `Azmcp App Service Isolation Operator (Test)` |
+| Production | Approved management group containing both control-plane and managed subscriptions | `Azmcp Resource Isolation Operator` |
+| Test | Subscription containing both control-plane and managed resource groups | `Azmcp Resource Isolation Operator (Test)` |
 
 Role names must be unique within an Entra tenant. The test suffix permits both roles to coexist;
 choose another unique name when deploying additional copies. The names describe the resource type
@@ -14,12 +14,20 @@ so future isolation roles can follow the same naming pattern. If the test subscr
 under the production management group, it can inherit the production assignment in addition to
 any test assignment; the subscription-level role does not narrow inherited access.
 
-Both roles contain only `Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`, with no data
-actions. The assignment covers **all** App Services and Function Apps below its scope, including the
-control plane. Azure RBAC does not limit the write permission to `publicNetworkAccess`, and the
+Both roles contain the minimum App Service, VM, NIC, and NSG actions required for the implemented
+isolation paths, with no data actions or NSG delete permission. The assignment covers matching
+resources below its scope, including the control plane. Azure RBAC does not limit the write
+permission to `publicNetworkAccess` or the NSG association property, and the
 application's protected-resource configuration is not an RBAC denial. Use a dedicated isolation
 worker identity, protect the control App Service in `Isolation__ProtectedResourceIds`, and apply
 the additional controls below. The management-group assignment template rejects Tenant Root.
+
+The role grants `Microsoft.Web/sites/read` and `Microsoft.Web/sites/write`,
+`Microsoft.Compute/virtualMachines/read`, `Microsoft.Network/networkInterfaces/read` and
+`Microsoft.Network/networkInterfaces/write`, plus
+`Microsoft.Network/networkSecurityGroups/read`, `Microsoft.Network/networkSecurityGroups/write`,
+and `Microsoft.Network/networkSecurityGroups/join/action`. It intentionally omits NSG delete;
+manual rollback requires a separate approved operator with that permission.
 
 `assignableScopes` is intentionally derived from the deployment scope
 (`managementGroup().id` or `subscription().id`) rather than exposed as a free-form parameter. This

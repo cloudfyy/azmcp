@@ -16,7 +16,7 @@ public sealed class PostgresIsolationRepository(
         baseline_etag, baseline_hash, plan_digest, status, created_at,
         expires_at, completed_at, outcome, manual_rollback_steps::text,
         queued_at, started_at, verifying_at, attempt_count, next_attempt_at,
-        last_error, lease_owner, lease_expires_at
+        last_error, lease_owner, lease_expires_at, target_resource_type, baseline_state::text
         """;
 
     public async Task<InventoryLookup> GetLatestLookupAsync(
@@ -93,12 +93,14 @@ public sealed class PostgresIsolationRepository(
                 operation_id, inventory_generation_id, actor_id, target, hostname, port,
                 request_path, ticket, resource_id, public_network_access_before, site_state_before,
                 baseline_etag, baseline_hash, plan_digest, status, created_at,
-                expires_at, completed_at, outcome, manual_rollback_steps, attempt_count
+                expires_at, completed_at, outcome, manual_rollback_steps, attempt_count,
+                target_resource_type, baseline_state
             ) VALUES (
                 @operationId, @inventoryGenerationId, @actorId, @target, @hostname, @port,
                 @requestPath, @ticket, @resourceId, @publicNetworkAccessBefore, @siteStateBefore,
                 @baselineETag, @baselineHash, @planDigest, @status, @createdAt,
-                @expiresAt, NULL, NULL, @rollbackSteps::jsonb, 0
+                @expiresAt, NULL, NULL, @rollbackSteps::jsonb, 0,
+                @targetResourceType, @baselineState::jsonb
             )
             """;
         command.Parameters.AddWithValue("operationId", operation.OperationId);
@@ -122,6 +124,11 @@ public sealed class PostgresIsolationRepository(
         command.Parameters.AddWithValue("rollbackSteps",
             NpgsqlDbType.Jsonb,
             JsonSerializer.Serialize(operation.ManualRollbackSteps, AzmcpJsonContext.Default.StringArray));
+        command.Parameters.AddWithValue("targetResourceType", operation.TargetResourceType);
+        command.Parameters.AddWithValue(
+            "baselineState",
+            NpgsqlDbType.Jsonb,
+            operation.BaselineStateJson ?? "{}");
         var inserted = await command.ExecuteNonQueryAsync(cancellationToken);
         if (inserted != 1)
         {
@@ -556,7 +563,9 @@ public sealed class PostgresIsolationRepository(
             reader.IsDBNull(24) ? null : reader.GetFieldValue<DateTimeOffset>(24),
             reader.IsDBNull(25) ? null : reader.GetString(25),
             reader.IsDBNull(26) ? null : reader.GetString(26),
-            reader.IsDBNull(27) ? null : reader.GetFieldValue<DateTimeOffset>(27));
+            reader.IsDBNull(27) ? null : reader.GetFieldValue<DateTimeOffset>(27),
+            reader.GetString(28),
+            reader.GetString(29));
     }
 
     private async Task TryInsertNotificationAsync(

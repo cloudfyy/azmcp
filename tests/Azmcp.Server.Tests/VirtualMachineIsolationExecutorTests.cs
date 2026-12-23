@@ -1,0 +1,254 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using Azmcp.Server.Authentication;
+using Azmcp.Server.Models;
+using Azmcp.Server.Services;
+using Azure.Core;
+using Microsoft.Extensions.Configuration;
+using NSubstitute;
+using Xunit;
+
+namespace Azmcp.Server.Tests;
+
+public sealed class VirtualMachineIsolationExecutorTests
+{
+    private const string VirtualMachineResourceId =
+        "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Compute/virtualMachines/vm-test";
+    private const string NicResourceId =
+        "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/networkInterfaces/vm-test-nic";
+    private const string OriginalNsgResourceId =
+        "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/networkSecurityGroups/original-nsg";
+
+    [Fact]
+    public async Task ReadApplyAndVerifyUsesDenyAllRulesAndConditionalNicUpdate()
+    {
+        var operationId = Guid.NewGuid();
+        var isolationNsgResourceId =
+            $"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/networkSecurityGroups/azmcp-vmiso-{operationId:N}-0";
+        var calls = 0;
+        using var handler = new StubHttpMessageHandler(async (request, cancellationToken) =>
+        {
+            var call = calls++;
+            if (call is 0 or 4)
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Contains("Microsoft.Compute", request.RequestUri!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("api-version=2024-07-01", request.RequestUri.Query, StringComparison.Ordinal);
+                return Response(HttpStatusCode.OK, VirtualMachineJson());
+            }
+
+            if (call == 1)
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal("2024-05-01", request.RequestUri!.Query.Split('=').Last());
+                var response = Response(HttpStatusCode.OK, NicJson(OriginalNsgResourceId));
+                response.Headers.ETag = new EntityTagHeaderValue("\"nic-etag\"");
+                return response;
+            }
+
+            if (call == 2)
+            {
+                Assert.Equal(HttpMethod.Put, request.Method);
+                Assert.Contains(isolationNsgResourceId, request.RequestUri!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
+                var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                using var document = JsonDocument.Parse(body);
+                var rules = document.RootElement.GetProperty("properties").GetProperty("securityRules");
+                Assert.Equal(2, rules.GetArrayLength());
+                AssertDenyAllRule(rules[0], "DenyAllInbound", "Inbound");
+                AssertDenyAllRule(rules[1], "DenyAllOutbound", "Outbound");
+                return Response(HttpStatusCode.Created, "{}");
+            }
+
+            if (call == 3)
+            {
+                Assert.Equal(HttpMethod.Patch, request.Method);
+                Assert.Equal("\"nic-etag\"", Assert.Single(request.Headers.IfMatch).Tag);
+                var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                Assert.Contains(isolationNsgResourceId, body, StringComparison.OrdinalIgnoreCase);
+                return Response(HttpStatusCode.OK, "{}");
+            }
+
+            if (call == 5)
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                var response = Response(HttpStatusCode.OK, NicJson(isolationNsgResourceId));
+                response.Headers.ETag = new EntityTagHeaderValue("\"nic-etag-after\"");
+                return response;
+            }
+
+            if (call == 6)
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Contains(isolationNsgResourceId, request.RequestUri!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
+                return Response(HttpStatusCode.OK, DenyAllNsgJson(isolationNsgResourceId));
+            }
+
+            throw new InvalidOperationException($"Unexpected ARM request #{call}.");
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        var baseline = await executor.ReadBaselineAsync(
+            VirtualMachineResourceId,
+            operationId,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(OriginalNsgResourceId, baseline.NetworkInterfaces.Single().ExistingNetworkSecurityGroupId);
+        Assert.Equal(isolationNsgResourceId, baseline.NetworkInterfaces.Single().IsolationNetworkSecurityGroupId);
+        Assert.Equal(64, baseline.Hash.Length);
+
+        await executor.ApplyIsolationAsync(baseline, TestContext.Current.CancellationToken);
+        var isolated = await executor.IsIsolatedAsync(baseline, TestContext.Current.CancellationToken);
+
+        Assert.True(isolated);
+        Assert.Equal(7, calls);
+    }
+
+    [Fact]
+    public async Task VerificationRejectsUnexpectedAllowRuleInIsolationNsg()
+    {
+        var operationId = Guid.NewGuid();
+        var isolationNsgResourceId =
+            $"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/networkSecurityGroups/azmcp-vmiso-{operationId:N}-0";
+        var calls = 0;
+        using var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var response = calls++ switch
+            {
+                0 => Response(HttpStatusCode.OK, VirtualMachineJson()),
+                1 => Response(HttpStatusCode.OK, NicJson(isolationNsgResourceId)),
+                2 => Response(HttpStatusCode.OK, DenyAllNsgJsonWithAllow(isolationNsgResourceId)),
+                _ => throw new InvalidOperationException("Unexpected ARM request.")
+            };
+            return Task.FromResult(response);
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+        var baseline = new VirtualMachineBaseline(
+            VirtualMachineResourceId,
+            new string('b', 64),
+            [
+                new VirtualMachineNicBaseline(
+                    NicResourceId,
+                    "chinanorth3",
+                    "\"nic-etag\"",
+                    null,
+                    isolationNsgResourceId)
+            ]);
+
+        var isolated = await executor.IsIsolatedAsync(baseline, TestContext.Current.CancellationToken);
+
+        Assert.False(isolated);
+        Assert.Equal(3, calls);
+    }
+
+    private static VirtualMachineIsolationExecutor CreateExecutor(HttpClient client)
+    {
+        var provider = Substitute.For<IAzureTokenCredentialProvider>();
+        provider.GetCredentialAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<TokenCredential>(new TestTokenCredential()));
+        var factory = Substitute.For<IHttpClientFactory>();
+        factory.CreateClient("arm").Returns(client);
+        var cloud = AzureCloudSettings.Load(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["AzureAuth:Cloud"] = "AzureChina"
+            })
+            .Build());
+        var settings = new IsolationSettings(
+            true,
+            "postgres.example.test",
+            "inventory",
+            "control-principal",
+            "2024-04-01",
+            TimeSpan.FromHours(1),
+            TimeSpan.FromMinutes(10),
+            ["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control"]);
+        return new(provider, factory, cloud, settings);
+    }
+
+    private static string VirtualMachineJson() => JsonSerializer.Serialize(new
+    {
+        id = VirtualMachineResourceId,
+        properties = new
+        {
+            networkProfile = new
+            {
+                networkInterfaces = new[] { new { id = NicResourceId } }
+            }
+        }
+    });
+
+    private static string NicJson(string nsgResourceId) => JsonSerializer.Serialize(new
+    {
+        id = NicResourceId,
+        location = "chinanorth3",
+        properties = new
+        {
+            networkSecurityGroup = new { id = nsgResourceId }
+        }
+    });
+
+    private static string DenyAllNsgJson(string nsgResourceId) => JsonSerializer.Serialize(new
+    {
+        id = nsgResourceId,
+        properties = new
+        {
+            securityRules = new[]
+            {
+                Rule("DenyAllInbound", "Inbound"),
+                Rule("DenyAllOutbound", "Outbound")
+            }
+        }
+    });
+
+    private static string DenyAllNsgJsonWithAllow(string nsgResourceId) => JsonSerializer.Serialize(new
+    {
+        id = nsgResourceId,
+        properties = new
+        {
+            securityRules = new[]
+            {
+                Rule("DenyAllInbound", "Inbound"),
+                Rule("AllowInbound", "Inbound", "Allow", 50),
+                Rule("DenyAllOutbound", "Outbound")
+            }
+        }
+    });
+
+    private static object Rule(string name, string direction, string access = "Deny", int priority = 100) => new
+    {
+        name,
+        properties = new
+        {
+            priority,
+            protocol = "*",
+            access,
+            direction,
+            sourceAddressPrefix = "*",
+            sourcePortRange = "*",
+            destinationAddressPrefix = "*",
+            destinationPortRange = "*"
+        }
+    };
+
+    private static void AssertDenyAllRule(JsonElement rule, string name, string direction)
+    {
+        var properties = rule.GetProperty("properties");
+        Assert.Equal(name, rule.GetProperty("name").GetString());
+        Assert.Equal("Deny", properties.GetProperty("access").GetString());
+        Assert.Equal(direction, properties.GetProperty("direction").GetString());
+        Assert.Equal("*", properties.GetProperty("protocol").GetString());
+        Assert.Equal(100, properties.GetProperty("priority").GetInt32());
+        Assert.Equal("*", properties.GetProperty("sourceAddressPrefix").GetString());
+        Assert.Equal("*", properties.GetProperty("sourcePortRange").GetString());
+        Assert.Equal("*", properties.GetProperty("destinationAddressPrefix").GetString());
+        Assert.Equal("*", properties.GetProperty("destinationPortRange").GetString());
+    }
+
+    private static HttpResponseMessage Response(HttpStatusCode status, string json) =>
+        new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+}
