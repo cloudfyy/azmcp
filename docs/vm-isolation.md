@@ -31,8 +31,8 @@ The migration adds:
 - `baseline_state` JSONB containing the VM's NIC IDs, locations, original NSG IDs, ETags, and
   operation-specific isolation NSG IDs.
 
-Fresh environments must run migrations `000` through `007` in order. The migration is safe to
-re-run. No inventory migration is needed.
+Fresh environments must first follow the [PostgreSQL initialization guide](postgres-control-principal.md),
+then apply `007`. The migration is safe to re-run. No inventory migration is needed.
 
 ## NSG Bicep template
 

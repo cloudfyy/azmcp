@@ -6,7 +6,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $runbook = Join-Path $root 'infra\runbooks\Scan-AzurePublicInventory.ps1'
 $deployScript = Join-Path $root 'scripts\Deploy-InventoryRunbook.ps1'
 $bicep = Join-Path $root 'infra\control-plane\main.bicep'
-$inventorySchema = Join-Path $root 'infra\postgres\000-inventory-schema.sql'
+$inventorySchema = Join-Path $root 'infra\postgres\initialize-project.sql'
 
 foreach ($file in @($runbook, $deployScript)) {
     $tokens = $null
@@ -20,10 +20,10 @@ foreach ($file in @($runbook, $deployScript)) {
 
 $schema = Get-Content -LiteralPath $inventorySchema -Raw
 foreach ($expected in @(
-        'CREATE SCHEMA IF NOT EXISTS inventory',
-        'CREATE TABLE IF NOT EXISTS inventory.generations',
-        'CREATE TABLE IF NOT EXISTS inventory.mappings',
-        'CREATE TABLE IF NOT EXISTS inventory.scan_log',
+        'CREATE SCHEMA inventory',
+        'CREATE TABLE inventory.generations',
+        'CREATE TABLE inventory.mappings',
+        'CREATE TABLE inventory.scan_log',
         'mapping_id uuid PRIMARY KEY',
         'ip_address inet',
         'inventory_generations_status_completed_idx',
@@ -32,7 +32,7 @@ foreach ($expected in @(
         'inventory_scan_log_generation_time_idx'
     )) {
     if (-not $schema.Contains($expected, [StringComparison]::Ordinal)) {
-        throw "The inventory schema migration is missing '$expected'."
+        throw "The inventory schema baseline is missing '$expected'."
     }
 }
 

@@ -1,442 +1,199 @@
-# Configure the App Service PostgreSQL principal
+# Initialize the PostgreSQL database
 
-The `<control-service-principal>` in the isolation SQL migrations is the PostgreSQL role mapped to
-the **system-assigned managed identity of the control App Service**.
+The Bicep deployment creates the server, application database and Entra administrator, but does
+not create application tables or managed-identity database roles. These instructions create empty
+tables and separate least-privilege roles for the App Service and Automation scanner.
 
-It is not:
+Run SQL in a PostgreSQL query editor as the configured **Entra administrator**. Verify the
+connection's database before each script; `postgres` and the application database (normally
+`inventory`) are different databases. Run each entire script, not only a selected block. If a
+script fails, stop; if necessary execute `ROLLBACK;` before retrying.
 
-- the MCP Server Entra application Client ID;
-- an App Service connection string or password;
-- the PostgreSQL Entra administrator;
-- the Automation Account identity.
+## 1. Find the deployment values
 
-The control App Service uses its managed identity to acquire an Azure Database for PostgreSQL
-token and connects with the configured `Isolation__PostgresUsername`.
-
-## Initialize deployment and SQL variables
-
-Run this block once in PowerShell. Replace every `<...>` value once; later commands derive the
-Web App name, PostgreSQL principal name, managed-identity object ID, and tenant ID from Azure:
+In PowerShell, replace the placeholders and use the same deployment name used for Bicep:
 
 ```powershell
 $SubscriptionId = '<subscription-id>'
-$ResourceGroupName = '<resource-group-name>'
-$LoginTenantId = '<tenant-id>'
 $ControlPlaneDeploymentName = 'azmcp-control-plane'
-
 az cloud set --name AzureChinaCloud
-az login --tenant $LoginTenantId
+az login --tenant '<tenant-id>'
 az account set --subscription $SubscriptionId
-
-$ControlOutputs = az deployment sub show `
-  --subscription $SubscriptionId `
-  --name $ControlPlaneDeploymentName `
-  --query 'properties.outputs' `
-  --output json | ConvertFrom-Json
-
-$ControlWebAppName = $ControlOutputs.webAppName.value
-$ControlPostgresPrincipalName = $ControlOutputs.postgresPrincipalName.value
-$ControlManagedIdentityObjectId = $ControlOutputs.webAppPrincipalId.value
-$PostgresDatabaseName = $ControlOutputs.postgresDatabaseName.value
-$TenantId = az account show --query tenantId --output tsv
-
+$deployment = az deployment sub show --subscription $SubscriptionId `
+  --name $ControlPlaneDeploymentName --output json | ConvertFrom-Json
+$outputs = $deployment.properties.outputs
+$scannerRole = $deployment.properties.parameters.scannerPostgresPrincipalName.value
+if ([string]::IsNullOrWhiteSpace($scannerRole)) {
+    $scannerRole = ($outputs.automationAccountResourceId.value -split '/')[-1]
+}
 [PSCustomObject]@{
-    SubscriptionId = $SubscriptionId
-    ResourceGroupName = $ResourceGroupName
-    WebAppName = $ControlWebAppName
-    PostgreSqlPrincipalName = $ControlPostgresPrincipalName
-    ManagedIdentityObjectId = $ControlManagedIdentityObjectId
-    TenantId = $TenantId
+    PostgresHost = $outputs.postgresHost.value
+    ApplicationDatabase = $outputs.postgresDatabaseName.value
+    ControlRole = $outputs.postgresPrincipalName.value
+    ControlObjectId = $outputs.webAppPrincipalId.value
+    ScannerRole = $scannerRole
+    ScannerObjectId = $outputs.scannerIdentityPrincipalId.value
 }
 ```
 
-Generate the SQL session initialization block from those PowerShell variables:
+Confirm the values against the actual deployment and runbook schedule, particularly if
+`scannerPostgresPrincipalName` was overridden or the Automation Account was reused. The two
+roles must be distinct, dedicated to this project, and match the application's configured
+`Isolation__PostgresUsername` and the scanner's `IdentityName` respectively. The object IDs
+are managed-identity **object IDs**, not application/client IDs.
 
-```powershell
-$SqlSessionInitialization = @"
-SELECT
-    set_config(
-        'azmcp.control_postgres_principal_name',
-        '$ControlPostgresPrincipalName',
-        false
-    ) AS control_postgres_principal_name,
-    set_config(
-        'azmcp.control_managed_identity_object_id',
-        '$ControlManagedIdentityObjectId',
-        false
-    ) AS control_managed_identity_object_id,
-    set_config(
-        'azmcp.tenant_id',
-        '$TenantId',
-        false
-    ) AS tenant_id,
-    set_config(
-        'azmcp.postgres_database_name',
-        '$PostgresDatabaseName',
-        false
-    ) AS postgres_database_name;
-"@
+### Look up existing role names
 
-$SqlSessionInitialization
-```
-
-Copy the generated SQL once into the `postgres` query session. After switching to the database
-named by `$PostgresDatabaseName`, paste the same initialization SQL again because custom session
-settings do not survive a database/connection switch.
-
-In the Bicep template, `postgresPrincipalName` defaults to an empty string. The resolved value is
-the final Web App name, whether generated or explicitly set with `mcpWebAppName`:
-
-```text
-resolvedPostgresPrincipalName = empty(postgresPrincipalName)
-  ? webAppName
-  : postgresPrincipalName
-```
-
-Verify the identity directly when needed:
-
-```powershell
-az webapp identity show `
-  --subscription $SubscriptionId `
-  --resource-group $ResourceGroupName `
-  --name $ControlWebAppName `
-  --output json
-```
-
-## 1. Create the PostgreSQL Entra role
-
-Connect to the **`postgres` database** as the PostgreSQL Entra administrator, then run. This is a
-database switch, not a schema switch:
+As the Entra administrator, connect to `postgres` and run this read-only query. It assigns
+column aliases by position rather than relying on the names returned by Azure.
 
 ```sql
-SELECT current_database();
-```
-
-The result must be exactly `postgres`. If it is `inventory`, the role-creation function is not
-available and PostgreSQL returns:
-
-```text
-function pg_catalog.pgaadauth_create_principal_with_oid(...) does not exist
-```
-
-In VS Code, select the `postgres` database in the connection/database dropdown, or right-click the
-`postgres` database under the server and open a new query there. Then run:
-
-```sql
-SELECT *
-FROM pg_catalog.pgaadauth_create_principal_with_oid(
-    current_setting('azmcp.control_postgres_principal_name'),
-    current_setting('azmcp.control_managed_identity_object_id'),
-    'service',
-    false,
-    false,
-    current_setting('azmcp.tenant_id'),
-    false
-);
-```
-
-Arguments:
-
-| Position | Value | Purpose |
-| --- | --- | --- |
-| 1 | `current_setting('azmcp.control_postgres_principal_name')` | PostgreSQL role name; must match `Isolation__PostgresUsername`. |
-| 2 | `current_setting('azmcp.control_managed_identity_object_id')` | App Service system-managed identity object ID. |
-| 3 | `service` | Service principal / managed identity object type. |
-| 4 | `false` | Do not make the control role a PostgreSQL administrator. |
-| 5 | `false` | Do not enforce the token MFA claim for this service identity. |
-| 6 | `current_setting('azmcp.tenant_id')` | Entra tenant ID. |
-| 7 | `false` | Validate the service principal rather than skipping validation. |
-
-After the role is created, switch the connection to `$PostgresDatabaseName` before running the
-grants in the next section. A role name that changes across deployments requires a new mapping
-and grants.
-
-## 2. Apply the minimum grants
-
-For a fresh `inventory` database, run
-[`000-inventory-schema.sql`](../infra/postgres/000-inventory-schema.sql) before the isolation
-migrations and these grants. This creates the scanner-owned inventory tables, including
-`inventory.scan_log`.
-
-Connect to the database named by **`$PostgresDatabaseName`** as the PostgreSQL Entra administrator
-and run:
-
-```sql
-DO $grants$
-DECLARE
-    principal_name text := current_setting('azmcp.control_postgres_principal_name');
-    database_name text := current_setting('azmcp.postgres_database_name');
-BEGIN
-    EXECUTE format(
-        'GRANT CONNECT ON DATABASE %I TO %I',
-        database_name,
-        principal_name
-    );
-    EXECUTE format(
-        'GRANT USAGE ON SCHEMA inventory, isolation TO %I',
-        principal_name
-    );
-    EXECUTE format(
-        'GRANT SELECT ON inventory.generations, inventory.mappings TO %I',
-        principal_name
-    );
-    EXECUTE format(
-        'GRANT SELECT, INSERT ON isolation.operations TO %I',
-        principal_name
-    );
-    EXECUTE format(
-        'GRANT UPDATE (
-            status, completed_at, outcome,
-            queued_at, started_at, verifying_at,
-            attempt_count, next_attempt_at, last_error,
-            lease_owner, lease_expires_at
-        ) ON isolation.operations TO %I',
-        principal_name
-    );
-    EXECUTE format(
-        'GRANT INSERT ON isolation.service_logs TO %I',
-        principal_name
-    );
-    EXECUTE format(
-        'GRANT SELECT (log_id) ON isolation.service_logs TO %I',
-        principal_name
-    );
-    EXECUTE format(
-        'GRANT SELECT, INSERT ON isolation.notifications TO %I',
-        principal_name
-    );
-    EXECUTE format(
-        'GRANT UPDATE (
-            status, attempt_count, next_attempt_at,
-            lease_owner, lease_expires_at, last_error, accepted_at
-        ) ON isolation.notifications TO %I',
-        principal_name
-    );
-END
-$grants$;
-```
-
-These grants intentionally do not provide PostgreSQL administrator privileges, delete permission,
-schema DDL permission, or application-level read access to log content. The `SELECT` grant on
-`service_logs.log_id` is required by `INSERT ... ON CONFLICT (log_id) DO NOTHING` so the
-idempotent log sink can detect a duplicate UUID without reading message, context, or properties
-columns.
-
-## 3. Verify
-
-From the `postgres` database, verify the Entra mapping:
-
-```sql
-SELECT
-    rolname,
-    principaltype,
-    objectid,
-    tenantid,
-    ismfa,
-    isadmin
+SELECT p.db_role AS role_name,
+       p.entra_object_id AS managed_identity_object_id
 FROM pg_catalog.pgaadauth_list_principals(false)
-WHERE rolname::text =
-    current_setting('azmcp.control_postgres_principal_name');
+    AS p(db_role, principal_type, entra_object_id, tenant_id, is_mfa, is_admin)
+WHERE p.principal_type = 'service'
+  AND p.is_admin = 0
+ORDER BY role_name;
 ```
 
-Expected identity values must match the PowerShell variables initialized at the beginning:
+Match `managed_identity_object_id` to the deployment outputs, not to the result order:
 
-```text
-rolname:        $ControlPostgresPrincipalName
-principaltype:  service
-objectid:       $ControlManagedIdentityObjectId
-tenantid:       $TenantId
-ismfa:          0
-isadmin:        0
-```
+| Deployment output | Set this SQL parameter to the matching `role_name` |
+| --- | --- |
+| `webAppPrincipalId` | `azmcp.control_role` |
+| `scannerIdentityPrincipalId` | `azmcp.scanner_role` |
 
-From `$PostgresDatabaseName`, verify the effective privileges:
+This query lists only existing non-admin Entra service roles. For roles not yet created, use
+`ControlRole` and `ScannerRole` from the deployment values above; do not substitute other roles.
+
+## 2. Optional: clean up a previous attempt
+
+**Destructive:** stop the application and scanner, verify backups, and review dependencies
+first. These steps remove all data in the six project tables in both databases. They use
+`RESTRICT`, not `CASCADE`: external dependencies or additional objects in the project schemas
+cause an error and roll back that database's cleanup. Investigate them before retrying.
+PostgreSQL system objects, unrelated schemas, Bicep resources, and Azure role assignments are
+not removed.
+
+The two database cleanup runs can be done in either order. The recommended sequence is:
+
+1. **Start in the application database (`inventory` by default).** Connect to it and confirm
+   the database name with `SELECT current_database();`. In
+   [`reset-project.sql`](../infra/postgres/reset-project.sql), set `azmcp.expected_database`
+   to `'inventory'` (or your configured application database name), fill in both dedicated role
+   names, and run the entire script.
+2. **Then switch the connection to `postgres`.** Confirm `SELECT current_database();` returns
+   `postgres`, change only `azmcp.expected_database` to `'postgres'`, and run the same script
+   again. Keep both role names unchanged.
+3. **After both runs succeed**, edit the two role names and corresponding managed-identity object IDs in
+   [`reset-project-roles.sql`](../infra/postgres/reset-project-roles.sql) and run it in
+   `postgres`. PostgreSQL roles are server-wide, not per database. `DROP ROLE` fails and the
+   transaction rolls back if other databases or objects still depend on either role; investigate
+   those dependencies instead of using `DROP OWNED` indiscriminately. Existing roles must match
+   the specified non-admin Entra service identities.
+
+The cleanup only reverses these project schemas, the two dedicated roles, and their explicit
+database `CONNECT` grants in the two databases. It cannot undo arbitrary changes from unrelated
+scripts or guarantee an identical database-wide ACL, and does not recreate either database.
+Never use an administrator role or a role shared by another application as a project role.
+
+## 3. Create identities and initialize
+
+1. In `postgres`, edit and run
+   [`create-project-principals.sql`](../infra/postgres/create-project-principals.sql), using
+   the two role names and corresponding managed-identity object IDs from step 1. It creates two
+   non-admin Entra service roles using Azure's five-argument
+   [`pgaadauth_create_principal_with_oid`](https://learn.microsoft.com/en-us/azure/postgresql/security/security-manage-entra-users#create-a-role-by-using-the-microsoft-entra-id-object-identifier).
+   Existing role names cause an error rather than silently trusting a potentially wrong identity.
+2. Switch to the application database. Edit and run
+   [`initialize-project.sql`](../infra/postgres/initialize-project.sql), setting the exact
+   database and role names. It creates the schema through `006` and both sets of grants in one
+   transaction. Existing project schemas cause an error; this baseline is for a fresh or cleaned
+   database, not for upgrading an existing deployment.
+3. In the same application database, apply
+   [`007-vm-isolation-baseline.sql`](../infra/postgres/007-vm-isolation-baseline.sql) for VM
+   isolation support.
+
+No seed data is required. The baseline replaces migrations `000`–`006` and their separate
+grants. An existing database already migrated through `006` does not need the baseline or a
+reset; apply `007` if needed. For an older database, use the historical migrations from the
+appropriate repository revision to reach `006` before applying `007`, or follow the optional
+destructive cleanup above only after assessing and backing up its data.
+
+## 4. Verify
+
+In `postgres`, repeat the [role lookup](#look-up-existing-role-names) to verify both role
+names and object IDs. Include `p.is_mfa` in the `SELECT` list to check that it is `0` for
+both roles.
+
+In the application database, check that six empty tables exist:
 
 ```sql
-SELECT
-    has_database_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        current_setting('azmcp.postgres_database_name'),
-        'CONNECT'
-    ) AS can_connect,
-    has_schema_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'inventory',
-        'USAGE'
-    ) AS inventory_usage,
-    has_schema_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation',
-        'USAGE'
-    ) AS isolation_usage,
-    has_table_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.operations',
-        'SELECT'
-    ) AS can_read_operations,
-    has_any_column_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.operations',
-        'UPDATE'
-    ) AS can_update_operations,
-    has_table_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.notifications',
-        'SELECT'
-    ) AS can_read_notifications,
-    has_table_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.notifications',
-        'INSERT'
-    ) AS can_insert_notifications,
-    has_any_column_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.notifications',
-        'UPDATE'
-    ) AS can_update_notifications,
-    has_table_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.service_logs',
-        'INSERT'
-    ) AS can_insert_service_logs,
-    has_column_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.service_logs',
-        'log_id',
-        'SELECT'
-    ) AS can_select_log_ids;
+SELECT table_schema, table_name
+FROM information_schema.tables
+WHERE table_schema IN ('inventory', 'isolation') AND table_type = 'BASE TABLE'
+ORDER BY table_schema, table_name;
 ```
 
-All returned values should be `true`.
+Expected: `inventory.generations`, `inventory.mappings`, `inventory.scan_log`,
+`isolation.operations`, `isolation.service_logs`, `isolation.notifications`.
 
-### Verify column-level update grants
-
-Table-level `UPDATE` is intentionally false because the control principal receives updates only on
-the columns needed by the workers. In `$PostgresDatabaseName`, verify all allowed update columns
-with:
+Verify migration `007` and effective privileges, replacing both role placeholders:
 
 ```sql
+SELECT column_name
+FROM information_schema.columns
+WHERE table_schema = 'isolation' AND table_name = 'operations'
+  AND column_name IN ('target_resource_type', 'baseline_state')
+ORDER BY column_name;
+
 SELECT
-    privilege_check.table_name,
-    privilege_check.column_name,
-    privilege_check.is_updatable,
-    privilege_check.is_selectable,
-    privilege_check.is_deletable
-FROM (
-    SELECT
-        'isolation.operations'::text AS table_name,
-        column_name,
-        has_column_privilege(
-            current_setting('azmcp.control_postgres_principal_name'),
-            'isolation.operations',
-            column_name,
-            'UPDATE'
-        ) AS is_updatable,
-        has_table_privilege(
-            current_setting('azmcp.control_postgres_principal_name'),
-            'isolation.operations',
-            'SELECT'
-        ) AS is_selectable,
-        has_table_privilege(
-            current_setting('azmcp.control_postgres_principal_name'),
-            'isolation.operations',
-            'DELETE'
-        ) AS is_deletable
-    FROM unnest(ARRAY[
-        'status', 'completed_at', 'outcome', 'queued_at', 'started_at',
-        'verifying_at', 'attempt_count', 'next_attempt_at', 'last_error',
-        'lease_owner', 'lease_expires_at'
-    ]) AS column_name
-
-    UNION ALL
-
-    SELECT
-        'isolation.notifications'::text,
-        column_name,
-        has_column_privilege(
-            current_setting('azmcp.control_postgres_principal_name'),
-            'isolation.notifications',
-            column_name,
-            'UPDATE'
-        ),
-        has_table_privilege(
-            current_setting('azmcp.control_postgres_principal_name'),
-            'isolation.notifications',
-            'SELECT'
-        ),
-        has_table_privilege(
-            current_setting('azmcp.control_postgres_principal_name'),
-            'isolation.notifications',
-            'DELETE'
-        )
-    FROM unnest(ARRAY[
-        'status', 'attempt_count', 'next_attempt_at', 'lease_owner',
-        'lease_expires_at', 'last_error', 'accepted_at'
-    ]) AS column_name
-) AS privilege_check
-ORDER BY
-    privilege_check.table_name,
-    privilege_check.column_name;
+    has_table_privilege('<control-role>', 'inventory.mappings', 'SELECT') AS control_reads_inventory,
+    has_table_privilege('<control-role>', 'isolation.operations', 'INSERT') AS control_inserts_operations,
+    has_column_privilege('<control-role>', 'isolation.operations', 'status', 'UPDATE') AS control_updates_status,
+    has_table_privilege('<control-role>', 'isolation.notifications', 'INSERT') AS control_inserts_notifications,
+    has_table_privilege('<control-role>', 'isolation.service_logs', 'INSERT') AS control_inserts_logs,
+    has_column_privilege('<control-role>', 'isolation.service_logs', 'log_id', 'SELECT') AS control_reads_log_ids,
+    has_table_privilege('<control-role>', 'isolation.service_logs', 'SELECT') AS control_reads_logs,
+    has_table_privilege('<scanner-role>', 'inventory.generations', 'INSERT') AS scanner_inserts_generations,
+    has_table_privilege('<scanner-role>', 'inventory.mappings', 'INSERT') AS scanner_inserts_mappings,
+    has_table_privilege('<scanner-role>', 'inventory.scan_log', 'INSERT') AS scanner_inserts_logs,
+    has_schema_privilege('<scanner-role>', 'isolation', 'USAGE') AS scanner_uses_isolation;
 ```
 
-Expected result for every row:
+Both column names should be returned. All privilege checks should be true except
+`control_reads_logs` and `scanner_uses_isolation`, which should be false. Unexpected effective
+privileges can also come from role membership or `PUBLIC` grants.
 
-```text
-is_updatable = true
-is_selectable = true
-is_deletable = false
-```
+If either managed identity is recreated, its object ID can change. Update its PostgreSQL mapping
+and grants separately, and restart the App Service after changing its identity or username.
+Do not delete an old role until confirming that no active deployment uses it.
 
-Also verify the logging boundary in `$PostgresDatabaseName`:
+## Session settings from the previous guide
+
+The old generated `SELECT set_config(..., false)` only sets variables on **that connection**;
+it creates no tables, roles, grants, or persistent database settings. It is harmless in
+`postgres`. To inspect them, use the same still-open query session where the SQL was run:
 
 ```sql
-SELECT
-    has_table_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.service_logs',
-        'INSERT'
-    ) AS can_insert_service_logs,
-    has_column_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.service_logs',
-        'log_id',
-        'SELECT'
-    ) AS can_select_log_ids,
-    has_table_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.service_logs',
-        'SELECT'
-    ) AS can_read_service_logs,
-    has_table_privilege(
-        current_setting('azmcp.control_postgres_principal_name'),
-        'isolation.service_logs',
-        'DELETE'
-    ) AS can_delete_service_logs;
+SELECT current_database(),
+       current_setting('azmcp.control_postgres_principal_name', true) AS control_role,
+       current_setting('azmcp.control_managed_identity_object_id', true) AS control_object_id,
+       current_setting('azmcp.tenant_id', true) AS tenant_id,
+       current_setting('azmcp.postgres_database_name', true) AS database_name;
 ```
 
-Expected result:
+To clear them in that session:
 
-```text
-can_insert_service_logs = true
-can_select_log_ids      = true
-can_read_service_logs   = false
-can_delete_service_logs = false
+```sql
+RESET azmcp.control_postgres_principal_name;
+RESET azmcp.control_managed_identity_object_id;
+RESET azmcp.tenant_id;
+RESET azmcp.postgres_database_name;
 ```
 
-## Redeployment considerations
-
-The control App Service and its system-assigned identity should normally retain the same resource
-ID and principal object ID during in-place Bicep deployments. If the Web App is deleted and
-recreated, the identity or generated Web App name can change.
-
-After any recreation:
-
-1. Read `webAppName`, `webAppPrincipalId`, and `postgresPrincipalName` from the deployment outputs.
-2. Create or update the PostgreSQL principal mapping in `postgres`.
-3. Apply the grants in `$PostgresDatabaseName`.
-4. Restart the App Service after changing the principal mapping or username.
-5. Revoke obsolete roles only after confirming no active deployment or job uses them.
-
-Do not substitute the MCP server Entra application Client ID for the managed identity. That
-application authenticates MCP callers and is separate from the App Service identity used for Azure
-and PostgreSQL operations.
+Run the inspection query again; custom settings can show an empty string after `RESET` rather
+than `NULL`. Closing that connection also discards them. If a database switch opened a new
+connection, inspect/reset the original connection separately. The cleanup scripts do not need
+these old settings.

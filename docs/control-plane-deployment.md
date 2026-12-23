@@ -102,9 +102,8 @@ Bicep reconciles the PostgreSQL server, application database, Entra administrato
 `0.0.0.0` rule is explicitly created by this template, not an implicit PostgreSQL default. Set the
 switch to `false` to avoid creating it; remove an existing rule manually because incremental
 redeployment does not delete resources omitted from the template. Add client-specific PostgreSQL
-firewall rules manually. Bicep does not execute PostgreSQL schema/data scripts. Apply the
-repository's SQL migrations separately as a PostgreSQL administrator, then create the Entra
-principal and grants.
+firewall rules manually. Bicep does not execute PostgreSQL schema/data scripts or create the
+application Entra principals and grants; configure them separately as a PostgreSQL administrator.
 
 ## Before deployment
 
@@ -149,18 +148,10 @@ secret. The App Service uses its managed identity for ARM, PostgreSQL, and optio
 operations. A separate MCP client registration must request/consent to the delegated scopes, or
 receive assignments for the application roles.
 
-Apply the PostgreSQL migrations in numeric order, beginning with
-[`000-inventory-schema.sql`](../infra/postgres/000-inventory-schema.sql), then
-`001` through `003`, followed by
-[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql),
-[`005-operation-management.sql`](../infra/postgres/005-operation-management.sql) and
-[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql), and
-[`007-vm-isolation-baseline.sql`](../infra/postgres/007-vm-isolation-baseline.sql). Run all `000` through
-`007` migrations for a fresh environment. A database
-administrator must then create the App Service managed-identity principal and apply the minimum
-grants. Follow [Configure the App Service PostgreSQL principal](postgres-control-principal.md) for
-the exact principal name, object ID, SQL, and verification commands. Use the generated Web App name
-as the principal name unless `postgresPrincipalName` is overridden.
+For a fresh database, follow the [PostgreSQL initialization guide](postgres-control-principal.md)
+to create both managed-identity principals, initialize the schema and grants, and apply migration
+[`007`](../infra/postgres/007-vm-isolation-baseline.sql). The guide also covers existing databases
+and optional destructive cleanup.
 
 ## Preview and deploy
 
@@ -219,7 +210,7 @@ Use this order:
 
 1. Prepare the Entra server application.
 2. Deploy the control-plane Bicep template.
-3. Apply PostgreSQL migrations and configure the App Service managed-identity principal and grants.
+3. Initialize PostgreSQL and configure both managed-identity principals and grants.
 4. Build, test, publish, and deploy the App Service package.
 5. Restart and verify the MCP endpoint, App Service health, and background-worker startup.
 6. Use the separate [organization RBAC deployment](organization-rbac.md) after the management

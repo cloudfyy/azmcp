@@ -163,7 +163,7 @@ Runbook 运行时下载并校验固定哈希的 Npgsql 包；收集或 DNS 失�
 | `modules/automation-scanner.bicep` | Automation、运行时环境、Runbook shell、可选调度 |
 | `modules/subscription-reader.bicep` | 扫描身份的订阅 Reader |
 | `modules/isolation-rbac.bicep` | 控制身份对批准目标的精确范围角色 |
-| `infra/postgres/000-007` | Inventory、隔离操作、VM NIC 基线、Worker、通知与任务管理的顺序迁移 |
+| `infra/postgres` | 数据库初始化、可选清理脚本及 VM NIC 基线迁移 |
 
 ## 测试地图
 

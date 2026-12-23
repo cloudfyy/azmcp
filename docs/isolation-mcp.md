@@ -117,26 +117,12 @@ separate ownership.
 
 ## PostgreSQL setup
 
-As the separate database administrator, apply
-[`000-inventory-schema.sql`](../infra/postgres/000-inventory-schema.sql),
-[`001-isolation-operations.sql`](../infra/postgres/001-isolation-operations.sql),
-[`002-isolation-worker.sql`](../infra/postgres/002-isolation-worker.sql),
-[`003-isolation-notifications.sql`](../infra/postgres/003-isolation-notifications.sql),
-[`004-direct-resource-id.sql`](../infra/postgres/004-direct-resource-id.sql),
-[`005-operation-management.sql`](../infra/postgres/005-operation-management.sql), and
-[`006-expire-previews.sql`](../infra/postgres/006-expire-previews.sql), and
-[`007-vm-isolation-baseline.sql`](../infra/postgres/007-vm-isolation-baseline.sql), in order.
-Migration 000 creates the `inventory.generations`, `inventory.mappings`, and
-`inventory.scan_log` prerequisites used by the Automation scanner.
-Run all migrations, including 003, for a fresh environment. Migration 004 is required before deploying
-direct resource ID support, including on existing databases; direct operations store a null
-inventory generation ID. Migration 005 adds the `Cancelled` terminal status and caller-scoped
-lookup indexes. It must be applied before deploying the cancellation and query actions.
-Migration 006 adds the `Expired` terminal status and an index for background preview cleanup.
-Migration 007 adds the target resource type and JSON baseline state used to capture original NSG
-associations on every VM NIC.
-Then create the control App Service Entra principal as a non-administrator service identity and
-apply the minimum grants shown in the migrations.
+As the separate database administrator, follow the
+[PostgreSQL initialization guide](postgres-control-principal.md). Its baseline creates the
+inventory and isolation tables, identity grants, direct resource ID support, and operation
+management indexes and statuses. Apply
+[`007-vm-isolation-baseline.sql`](../infra/postgres/007-vm-isolation-baseline.sql) afterward to
+record the target resource type and original NSG associations on every VM NIC.
 
 The control principal can read `inventory.generations` and `inventory.mappings`. It can insert
 operation records and update only the documented status, queue, lease, and outcome columns in

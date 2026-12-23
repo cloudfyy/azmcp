@@ -13,7 +13,7 @@ src/Azmcp.Server       MCP/HTTP host, composition root, and hosted workers
   Commands             MCP routing and isolation commands
   Hosting              ASP.NET Core HTTP host and MCP registration
   web.config           App Service startup through the shared .NET runtime
-infra/postgres       Inventory, isolation-operation, and service-log schema migrations
+infra/postgres       PostgreSQL initialization, optional cleanup, and VM baseline migration
 infra/runbooks       Azure public-inventory scanner
 tests                HTTP protocol, safety, logging, and inventory-runbook tests
 ```

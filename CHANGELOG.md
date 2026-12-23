@@ -4,8 +4,8 @@
 
 ### Features Added
 
-- Added the `000-inventory-schema.sql` baseline migration for inventory generations, mappings, and
-  scan logs required by a fresh PostgreSQL deployment.
+- Added PostgreSQL initialization and optional cleanup scripts for the inventory and isolation
+  schemas and their managed-identity roles, replacing migrations `000` through `006`.
 - Added an authenticated HTTP-only Azure MCP control server for App Service.
 - Added Entra delegated-user OBO and explicit hosting-identity authentication strategies.
 - Split resource isolation into disabled-by-default `isolate_web_or_function_app` and

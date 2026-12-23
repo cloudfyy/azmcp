@@ -75,16 +75,13 @@ The PostgreSQL principal must have:
 
 - `CONNECT` on the inventory database.
 - `USAGE` on the `inventory` schema.
-- `SELECT`, `INSERT`, and the required limited `UPDATE` on generation rows.
-- `SELECT` and `INSERT` on mapping and log rows.
+- `SELECT` and `INSERT` on generation and mapping rows.
+- `INSERT` on log rows.
 
 The database administrator remains a separate Entra identity.
 
-For a fresh database, apply
-[`000-inventory-schema.sql`](../infra/postgres/000-inventory-schema.sql) before
-`001` through `006` or before granting identities access. Migration 000 creates the
-`inventory.generations`, `inventory.mappings`, and `inventory.scan_log` tables used by this
-Runbook. Existing environments should keep the script in their migration chain; it is idempotent.
+For a fresh database, follow the [PostgreSQL initialization guide](postgres-control-principal.md).
+The baseline creates the three inventory tables and grants the scanner identity access.
 
 ## Driver
 
