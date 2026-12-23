@@ -14,10 +14,13 @@ Run all commands from the repository root.
   managed identity or service principal, not its client ID.
 - The management group contains the approved subscriptions to which isolation access should apply.
 
-The custom role contains only:
+The role definitions are separate:
 
+App Service role:
 - `Microsoft.Web/sites/read`
 - `Microsoft.Web/sites/write`
+
+VM role:
 - `Microsoft.Compute/virtualMachines/read`
 - `Microsoft.Network/networkInterfaces/read`
 - `Microsoft.Network/networkInterfaces/write`
@@ -26,7 +29,8 @@ The custom role contains only:
 - `Microsoft.Network/networkSecurityGroups/join/action`
 
 Manual VM rollback also requires an operator with `Microsoft.Network/networkSecurityGroups/delete`;
-that action is intentionally not granted to the isolation worker.
+that action is intentionally not granted to the isolation worker. Deploy and assign only the
+resource-specific role needed for the approved target; do not combine these permissions in one role.
 
 ## Initialize variables
 
@@ -36,8 +40,7 @@ az cloud set --name AzureChinaCloud
 $ManagementGroupId = '<approved-management-group-id>'
 $IsolationWorkerPrincipalId = '<dedicated-worker-entra-object-id>'
 $DeploymentLocation = 'chinanorth3'
-$RoleDeploymentName = 'azmcp-app-service-isolation-role-definition'
-$AssignmentDeploymentName = 'azmcp-app-service-isolation-role-assignment'
+$RoleDeploymentName = 'azmcp-isolation-role-definitions'
 
 az account management-group show `
   --name $ManagementGroupId `
@@ -72,69 +75,80 @@ az deployment mg create `
   --template-file .\infra\authorization\roles\mg.bicep `
   --parameters .\infra\authorization\roles\mg.bicepparam
 
-$RoleDefinitionId = az deployment mg show `
+$RoleOutputs = az deployment mg show `
   --management-group-id $ManagementGroupId `
   --name $RoleDeploymentName `
-  --query 'properties.outputs.roleDefinitionId.value' `
-  --output tsv
+  --query 'properties.outputs' `
+  --output json | ConvertFrom-Json
+
+$AppServiceRoleDefinitionId = $RoleOutputs.appServiceRoleDefinitionId.value
+$VmRoleDefinitionId = $RoleOutputs.vmRoleDefinitionId.value
 ```
 
-## Assign the role
+## Assign roles separately
 
-The assignment parameter file contains empty defaults. Supply all three values explicitly during
-deployment:
+The assignment template accepts exactly one role ID, so App Service and VM permissions are
+assigned independently. Run `what-if` for both assignments, then create only those approved for
+the identity:
 
 ```powershell
-$AssignmentParameters = @(
-  "managementGroupId=$ManagementGroupId"
-  "roleDefinitionId=$RoleDefinitionId"
-  "principalId=$IsolationWorkerPrincipalId"
+$RoleAssignments = @(
+  @{ Name = 'app-service'; RoleDefinitionId = $AppServiceRoleDefinitionId }
+  @{ Name = 'vm'; RoleDefinitionId = $VmRoleDefinitionId }
 )
-```
+# Remove the VM entry for App Service-only workers, or the App Service entry for VM-only workers.
 
-Review the assignment:
+foreach ($Role in $RoleAssignments) {
+  $AssignmentParameters = @(
+    "managementGroupId=$ManagementGroupId"
+    "roleDefinitionId=$($Role.RoleDefinitionId)"
+    "principalId=$IsolationWorkerPrincipalId"
+  )
+  az deployment mg what-if `
+    --management-group-id $ManagementGroupId `
+    --location $DeploymentLocation `
+    --name "azmcp-isolation-$($Role.Name)-assignment" `
+    --template-file .\infra\authorization\assignments\mg.bicep `
+    --parameters .\infra\authorization\assignments\mg.bicepparam $AssignmentParameters
+}
 
-```powershell
-az deployment mg what-if `
-  --management-group-id $ManagementGroupId `
-  --location $DeploymentLocation `
-  --name $AssignmentDeploymentName `
-  --template-file .\infra\authorization\assignments\mg.bicep `
-  --parameters .\infra\authorization\assignments\mg.bicepparam $AssignmentParameters
-```
-
-The template rejects Tenant Root and a management-group ID mismatch. Create the assignment only
-after reviewing the result:
-
-```powershell
-az deployment mg create `
-  --management-group-id $ManagementGroupId `
-  --location $DeploymentLocation `
-  --name $AssignmentDeploymentName `
-  --template-file .\infra\authorization\assignments\mg.bicep `
-  --parameters .\infra\authorization\assignments\mg.bicepparam $AssignmentParameters
+# After approving each what-if, create only the assignments required by this identity.
+foreach ($Role in $RoleAssignments) {
+  $AssignmentParameters = @(
+    "managementGroupId=$ManagementGroupId"
+    "roleDefinitionId=$($Role.RoleDefinitionId)"
+    "principalId=$IsolationWorkerPrincipalId"
+  )
+  az deployment mg create `
+    --management-group-id $ManagementGroupId `
+    --location $DeploymentLocation `
+    --name "azmcp-isolation-$($Role.Name)-assignment" `
+    --template-file .\infra\authorization\assignments\mg.bicep `
+    --parameters .\infra\authorization\assignments\mg.bicepparam $AssignmentParameters
+}
 ```
 
 ## Verify
 
 ```powershell
 $Scope = "/providers/Microsoft.Management/managementGroups/$ManagementGroupId"
-$RoleDefinitionGuid = ($RoleDefinitionId -split '/')[-1]
+foreach ($RoleDefinitionId in @($AppServiceRoleDefinitionId, $VmRoleDefinitionId)) {
+  $RoleDefinitionGuid = ($RoleDefinitionId -split '/')[-1]
+  az role definition list `
+    --scope $Scope `
+    --name $RoleDefinitionGuid `
+    --query "[].{roleName:roleName,id:id,assignableScopes:assignableScopes,permissions:permissions}" `
+    --output json
 
-az role definition list `
-  --scope $Scope `
-  --name $RoleDefinitionGuid `
-  --query "[].{roleName:roleName,id:id,assignableScopes:assignableScopes,permissions:permissions}" `
-  --output json
-
-az role assignment list `
-  --scope $Scope `
-  --assignee-object-id $IsolationWorkerPrincipalId `
-  --fill-principal-name false `
-  --query "[?ends_with(roleDefinitionId, '$RoleDefinitionGuid')].{role:roleDefinitionName,scope:scope,principalId:principalId}" `
-  --output json
+  az role assignment list `
+    --scope $Scope `
+    --assignee-object-id $IsolationWorkerPrincipalId `
+    --fill-principal-name false `
+    --query "[?ends_with(roleDefinitionId, '$RoleDefinitionGuid')].{role:roleDefinitionName,scope:scope,principalId:principalId}" `
+    --output json
+}
 ```
 
-The role grant covers App Services, VMs, NICs, and NSGs below the management group. Keep the control
+Each role grants only its resource-specific permissions below the management group. Keep the control
 plane in the protected-resource configuration and review inherited assignments before rollout.
 

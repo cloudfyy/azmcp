@@ -530,11 +530,11 @@ verification query must use the administrator connection.
 The control-plane template never defines an isolation role or grants target access. This prevents an
 application deployment identity from silently creating a broad management group role assignment.
 
-Deploy the role definition and role assignment as two separate governance operations using the
-[organization RBAC guide](organization-rbac.md). The resource-isolation role contains only the
-documented App Service, VM, NIC, and NSG actions. Its definition can be created once at
-the approved production management group or the test subscription. Assign it separately at the
-same scope. The production management group must not be Tenant Root.
+Deploy the role definitions and role assignments as separate governance operations using the
+[organization RBAC guide](organization-rbac.md). App Service and VM permissions are in separate
+roles; assign only the resource-specific role required by the worker identity. Definitions can be
+created at the approved production management group or test subscription. The production
+management group must not be Tenant Root.
 
 These assignments include the control plane. The worker identity can therefore write any App
 Service or Function App in scope, including the control App Service; configure it in

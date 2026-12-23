@@ -264,13 +264,13 @@ The target deployment does not grant access to itself, and the control-plane dep
 contains an RBAC module. After the targets, deployment scopes, and inventory are reviewed, follow
 the [organization RBAC guide](organization-rbac.md) to:
 
-1. define the custom role at the approved production management group or test subscription;
-2. assign it separately at that same scope; and
-3. assign it only to the dedicated isolation worker managed identity.
+1. define separate App Service and VM roles at the approved production management group or test subscription;
+2. assign each resource-specific role separately at that same scope; and
+3. assign only the required role(s) to the dedicated isolation worker managed identity.
 
-The resource-isolation custom role contains the App Service and VM/NIC/NSG actions documented in
+The App Service role and VM/NIC/NSG role permissions are documented in
 [organization-rbac.md](organization-rbac.md). Do not use Website Contributor, Network Contributor,
-Contributor, or Owner as a convenience shortcut. The assignment also covers
+Contributor, or Owner as a convenience shortcut. The assignment scope also covers
 the control plane; review the associated risks and protected-resource configuration first.
 
 Verify with the commands in [organization-rbac.md](organization-rbac.md). A successful role

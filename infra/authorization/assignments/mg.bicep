@@ -3,14 +3,11 @@ targetScope = 'managementGroup'
 @description('Management group ID that this assignment template must be deployed to.')
 param managementGroupId string = ''
 
-@description('Full resource ID of the custom azmcp isolation role definition.')
+@description('Full resource ID of one resource-specific isolation role definition.')
 param roleDefinitionId string = ''
 
 @description('Microsoft Entra object ID of the dedicated isolation worker managed identity or service principal.')
 param principalId string = ''
-
-@description('Description recorded on the role assignment.')
-param assignmentDescription string = 'Grants the dedicated azmcp isolation identity access below this management group.'
 
 var validatedManagementGroupId = empty(managementGroupId)
   ? fail('managementGroupId must not be empty.')
@@ -32,7 +29,7 @@ resource isolationAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01
     principalId: validatedPrincipalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: validatedRoleDefinitionId
-    description: assignmentDescription
+    description: 'Grants the selected resource-specific isolation role below this management group.'
   }
 }
 

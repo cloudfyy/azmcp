@@ -1,22 +1,43 @@
 targetScope = 'managementGroup'
 
-@description('Tenant-unique display name of the custom role.')
-param roleName string = 'Azmcp Resource Isolation Operator'
+@description('Tenant-unique display name of the App Service isolation role.')
+param appServiceRoleName string = 'Azmcp App Service Isolation Operator'
 
-@description('Description shown for the custom role in Azure IAM.')
-param roleDescription string = 'Allows the dedicated azmcp isolation identity to update Web App public access and attach deny-all NSGs to Virtual Machine NICs.'
+@description('Tenant-unique display name of the VM isolation role.')
+param vmRoleName string = 'Azmcp VM Isolation Operator'
 
 resource appServiceIsolationRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
   name: guid(managementGroup().id, 'azmcp-app-service-isolator')
   properties: {
-    roleName: roleName
-    description: roleDescription
+    roleName: appServiceRoleName
+    description: 'Allows the dedicated azmcp isolation identity to read and update top-level Web App and Function App resources.'
     type: 'CustomRole'
     permissions: [
       {
         actions: [
           'Microsoft.Web/sites/read'
           'Microsoft.Web/sites/write'
+        ]
+        notActions: []
+        dataActions: []
+        notDataActions: []
+      }
+    ]
+    assignableScopes: [
+      managementGroup().id
+    ]
+  }
+}
+
+resource vmIsolationRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
+  name: guid(managementGroup().id, 'azmcp-vm-isolator')
+  properties: {
+    roleName: vmRoleName
+    description: 'Allows the dedicated azmcp isolation identity to attach deny-all NSGs to Virtual Machine NICs.'
+    type: 'CustomRole'
+    permissions: [
+      {
+        actions: [
           'Microsoft.Compute/virtualMachines/read'
           'Microsoft.Network/networkInterfaces/read'
           'Microsoft.Network/networkInterfaces/write'
@@ -35,6 +56,8 @@ resource appServiceIsolationRole 'Microsoft.Authorization/roleDefinitions@2022-0
   }
 }
 
-output roleDefinitionId string = appServiceIsolationRole.id
-output roleName string = appServiceIsolationRole.properties.roleName
+output appServiceRoleDefinitionId string = appServiceIsolationRole.id
+output appServiceRoleName string = appServiceIsolationRole.properties.roleName
+output vmRoleDefinitionId string = vmIsolationRole.id
+output vmRoleName string = vmIsolationRole.properties.roleName
 output assignableScope string = managementGroup().id

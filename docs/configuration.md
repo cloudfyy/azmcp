@@ -120,7 +120,7 @@ externally visible resource identifier advertised to clients.
 The credential chain tries environment credentials, managed identity, then Azure CLI.
 For managed identity, leave `AzureAuth__ManagedIdentityClientId` empty for the system-assigned
 identity or set it to the user-assigned identity's client ID. The `isolate` control identity
-requires the dedicated resource-isolation role (including App Service and VM/NIC/NSG actions) and the PostgreSQL grants documented in the
+requires the resource-specific App Service or VM role (as applicable) and the PostgreSQL grants documented in the
 [isolation guide](isolation-mcp.md); it must not be granted permission to the protected
 control App Service.
 
@@ -162,7 +162,7 @@ HTTP requires a valid Microsoft Entra access token; MCP access cannot be anonymo
 4. Define application roles `Mcp.Tools.Basic.All` and `Mcp.Tools.Isolate.All` for
    application callers. Authorization for `isolate` requires its permission in addition to the
    base MCP permission. See the [isolation guide](isolation-mcp.md).
-5. Grant the dedicated isolation identity the organization-approved resource-isolation role separately
+5. Grant the dedicated isolation identity the organization-approved resource-specific role separately
    through the [organization RBAC deployment](organization-rbac.md), and grant the control
    identity PostgreSQL access. The calling user is authorized by the MCP scopes/roles and incident
    process, not by direct Azure RBAC for `isolate`.

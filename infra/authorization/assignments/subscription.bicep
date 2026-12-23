@@ -5,7 +5,7 @@ targetScope = 'subscription'
 @maxLength(36)
 param subscriptionId string
 
-@description('Full resource ID of the custom azmcp App Service isolation role definition.')
+@description('Full resource ID of one resource-specific isolation role definition.')
 @minLength(1)
 param roleDefinitionId string
 
@@ -14,22 +14,19 @@ param roleDefinitionId string
 @maxLength(36)
 param principalId string
 
-@description('Description recorded on the role assignment.')
-param assignmentDescription string = 'Grants the dedicated azmcp isolation identity access throughout this subscription.'
-
 var validatedSubscriptionId = toLower(subscription().subscriptionId) == toLower(subscriptionId)
   ? subscription().id
   : fail('The subscriptionId parameter does not match the subscription targeted by this deployment.')
 
-resource appServiceIsolationAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource isolationAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(validatedSubscriptionId, principalId, roleDefinitionId)
   properties: {
     principalId: principalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: roleDefinitionId
-    description: assignmentDescription
+    description: 'Grants the selected resource-specific isolation role throughout this subscription.'
   }
 }
 
-output roleAssignmentId string = appServiceIsolationAssignment.id
+output roleAssignmentId string = isolationAssignment.id
 output assignmentScope string = validatedSubscriptionId
