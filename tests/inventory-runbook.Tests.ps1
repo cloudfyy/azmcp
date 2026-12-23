@@ -112,6 +112,14 @@ try {
         throw 'The control Web App VNet integration is not controlled by the enablement switch.'
     }
     if (
+        [string] $controlAppDeployment.properties.parameters.enableVnetIntegration.value -cne
+            "[parameters('enableMcpAppVnetIntegration')]" -or
+        [string] $webApp.properties.publicNetworkAccess -cne
+            "[if(parameters('enableVnetIntegration'), 'Disabled', 'Enabled')]"
+    ) {
+        throw 'The control Web App public network access is not disabled only when VNet integration is enabled.'
+    }
+    if (
         [string] $webApp.name -cne "[variables('webAppName')]" -or
         [string] $controlAppDeployment.properties.template.variables.webAppName -notlike
             "*parameters('mcpWebAppName')*"

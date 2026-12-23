@@ -175,7 +175,7 @@ param scannerScheduleFrequency string = 'Day'
 @maxValue(744)
 param scannerScheduleInterval int = 1
 
-@description('Enable regional VNet integration for the MCP Web App.')
+@description('Enable regional VNet integration and disable public network access for the MCP Web App.')
 param enableMcpAppVnetIntegration bool = false
 
 @description('Existing VNet resource ID. Required when MCP Web App VNet integration is enabled.')

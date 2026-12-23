@@ -133,7 +133,7 @@ resource webApp 'Microsoft.Web/sites@2024-11-01' = {
     clientAffinityEnabled: false
     clientCertEnabled: false
     httpsOnly: true
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: enableVnetIntegration ? 'Disabled' : 'Enabled'
     serverFarmId: appServicePlan.id
     virtualNetworkSubnetId: enableVnetIntegration ? validatedSubnetResourceId : null
     siteConfig: {

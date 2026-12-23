@@ -138,7 +138,14 @@ param mcpAppVnetResourceId = '/subscriptions/<id>/resourceGroups/<rg>/providers/
 param mcpAppSubnetResourceId = '/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Network/virtualNetworks/<vnet>/subnets/<subnet>'
 ```
 
-The subnet must already be delegated and prepared for App Service regional VNet integration.
+The subnet must already be delegated to `Microsoft.Web/serverFarms` and prepared for App Service
+regional VNet integration. See the [subnet delegation checks and recovery steps](../../docs/control-plane-deployment.md#check-the-vnet-integration-subnet)
+if deployment reports a missing delegation.
+Enabling integration also disables public network access; disabling integration enables it.
+VNet integration provides outbound connectivity, not private inbound access. Configure a separate
+App Service private endpoint, private DNS, and client connectivity before enabling this option,
+or the MCP, health, and SCM endpoints will no longer be reachable.
+This template does not create the private endpoint or DNS configuration.
 
 ### Scanner and schedule
 

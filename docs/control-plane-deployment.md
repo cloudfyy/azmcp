@@ -89,7 +89,50 @@ param mcpAppSubnetResourceId = '/subscriptions/<subscription-id>/resourceGroups/
 
 The subnet must already be prepared for App Service regional VNet integration. The template fails
 deployment when either ID is omitted or the subnet does not belong to the supplied VNet. Leaving
-the switch disabled leaves Web App VNet integration unset.
+the switch disabled leaves Web App VNet integration unset and public network access enabled.
+Enabling it disables public network access. VNet integration provides outbound connectivity, not
+private inbound access; configure a separate App Service private endpoint, private DNS, and client
+connectivity before enabling it, or the MCP, health, and SCM endpoints will no longer be reachable.
+The template does not create the private endpoint or DNS configuration.
+
+### Check the VNet integration subnet
+
+The integration subnet must be delegated to `Microsoft.Web/serverFarms`. A deployment failure
+stating that the subnet "is missing a delegation to Microsoft.Web/serverFarms" means the App Service
+could not integrate with the selected subnet. The template validates the resource ID format but
+does not create or validate the Azure subnet delegation.
+
+First confirm that the VNet and subnet names in `mcpAppVnetResourceId` and
+`mcpAppSubnetResourceId` identify the intended resources; do not rely on their naming convention
+alone. Inspect the exact subnet ID configured in `mcpAppSubnetResourceId`:
+
+```powershell
+$SubnetId = '<mcpAppSubnetResourceId>'
+az network vnet subnet show `
+  --ids $SubnetId `
+  --query "{id:id, delegations:delegations, ipConfigurations:ipConfigurations}" `
+  --output json
+```
+
+Check for `Microsoft.Web/serverFarms` in the returned delegations. If it is absent, coordinate
+with the network owner before making changes. The subnet must be suitable for App Service
+integration, and the identity performing the update needs permission to modify it. Do not change
+an in-use or differently delegated subnet without assessing the impact; choose a suitable
+separate subnet if necessary.
+
+For a suitable subnet **with no existing delegations**, add the delegation:
+
+```powershell
+az network vnet subnet update `
+  --ids $SubnetId `
+  --delegations Microsoft.Web/serverFarms
+```
+
+`--delegations` sets the delegation list and can replace existing entries. If delegations already
+exist, do not run the command as written; work with the network owner to resolve compatibility
+and preserve any required configuration. Repeat the `subnet show` command to verify the result,
+then rerun the subscription deployment command below. Setting a delegation alone does not provide
+private inbound access to the Web App.
 
 The PostgreSQL configuration in the unified parameter file reproduces the existing service:
 PostgreSQL 16, `Standard_B1ms`, 32 GB Premium SSD/P4, 120 IOPS, zone 1, no high availability,
