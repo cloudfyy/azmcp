@@ -24,7 +24,8 @@ public sealed class McpToolRouter(
             && isolationSettings.Enabled
             && isolationCallerContext.HasIsolationPermission())
         {
-            tools.Add(IsolateCommand.CreateToolDefinition());
+            tools.Add(IsolateCommand.CreateToolDefinition(IsolationTargetType.AppService));
+            tools.Add(IsolateCommand.CreateToolDefinition(IsolationTargetType.VirtualMachine));
         }
 
         return ValueTask.FromResult(new ListToolsResult { Tools = tools });
@@ -37,7 +38,9 @@ public sealed class McpToolRouter(
         var toolName = request.Params?.Name;
         return toolName switch
         {
-            IsolateCommand.ToolName =>
+            IsolateCommand.AppServiceToolName
+                or IsolateCommand.VirtualMachineToolName
+                or IsolateCommand.LegacyAppServiceToolName =>
                 isolateCommand.CallToolAsync(request, cancellationToken),
             _ => ValueTask.FromResult(new CallToolResult
             {

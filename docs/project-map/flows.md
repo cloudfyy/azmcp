@@ -1,5 +1,9 @@
 # 流程与时序
 
+Web App / Function App 操作使用 `isolate_web_or_function_app`；VM 操作使用
+`isolate_virtual_machine`。每个操作从预览到状态查询都必须使用同一资源类型的工具，二者
+通过同一个 `/mcp` 端点进入并共用后台服务。
+
 ## 1. 库存生成
 
 ```mermaid
@@ -46,7 +50,7 @@ sequenceDiagram
     participant ARM as ARM
 
     User->>Client: 提交 target + ticket
-    Client->>API: isolate(action=preview)
+    Client->>API: isolate_web_or_function_app(action=preview)
     API->>API: 验证认证、专用权限、输入与只读模式
     API->>Service: PreviewAsync(actor_id)
 
@@ -95,7 +99,7 @@ sequenceDiagram
     participant Service as IsolationService
     participant PG as PostgreSQL
 
-    Client->>API: isolate(action=confirm, operationId, planDigest)
+    Client->>API: isolate_web_or_function_app(action=confirm, operationId, planDigest)
     API->>Service: ConfirmAsync(actor_id)
     Service->>PG: 读取操作
     PG-->>Service: PendingApproval
@@ -186,7 +190,7 @@ sequenceDiagram
     participant Service as IsolationService
     participant PG as PostgreSQL
 
-    Client->>API: isolate(action=status, operationId)
+    Client->>API: isolate_web_or_function_app(action=status, operationId)
     API->>Service: StatusAsync(actor_id)
     Service->>PG: SELECT operation
     PG-->>Service: 当前状态和时间线
@@ -207,7 +211,7 @@ sequenceDiagram
     participant Service as IsolationService
     participant PG as PostgreSQL
 
-    Client->>API: isolate(action=cancel, operationId, reason?)
+    Client->>API: isolate_web_or_function_app(action=cancel, operationId, reason?)
     API->>Service: CancelAsync(actor_id)
     Service->>PG: SELECT operation
     PG-->>Service: 当前状态
@@ -216,7 +220,7 @@ sequenceDiagram
     PG-->>Service: 原子更新结果
     Service-->>Client: Cancelled
 
-    Client->>API: isolate(action=query, target, status?, limit?)
+    Client->>API: isolate_web_or_function_app(action=query, target, status?, limit?)
     API->>Service: QueryAsync(actor_id)
     Service->>PG: actor_id + target 精确过滤
     PG-->>Service: 最新操作摘要

@@ -15,7 +15,8 @@ public interface IIsolationRepository
         string target,
         string? operationStatus,
         int limit,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? targetResourceType = null);
 
     Task<bool> CancelAsync(
         Guid operationId,

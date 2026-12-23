@@ -33,7 +33,8 @@ public sealed class IsolateCommandTests
         service.ExecuteAsync(
                 Arg.Any<IsolateOptions>(),
                 "tenant:caller",
-                Arg.Any<CancellationToken>())
+                Arg.Any<CancellationToken>(),
+                Arg.Any<string?>())
             .Returns(new IsolateResult(
                 "preview",
                 "ready-for-confirmation",
@@ -57,7 +58,44 @@ public sealed class IsolateCommandTests
         await service.Received(1).ExecuteAsync(
             Arg.Is<IsolateOptions>(options => options.Ticket == "INC-42"),
             "tenant:caller",
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.AppService);
+    }
+
+    [Fact]
+    public async Task VirtualMachineToolBindsTheVirtualMachineResourceType()
+    {
+        var service = Substitute.For<IIsolationService>();
+        var caller = Substitute.For<IIsolationCallerContext>();
+        caller.GetRequiredCallerId().Returns("tenant:caller");
+        service.ExecuteAsync(
+                Arg.Any<IsolateOptions>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>(),
+                Arg.Any<string?>())
+            .Returns(new IsolateResult(
+                "preview",
+                "ready-for-confirmation",
+                Guid.NewGuid(),
+                "vm-test",
+                [],
+                [],
+                null,
+                "confirm explicitly",
+                []));
+
+        var result = await CreateCommand(service, caller).ExecuteAsync(
+            Request(
+                """{"action":"preview","target":"20.10.20.30","ticket":"INC-42"}""",
+                IsolateCommand.VirtualMachineToolName),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsError);
+        await service.Received(1).ExecuteAsync(
+            Arg.Is<IsolateOptions>(options => options.Action == "preview"),
+            "tenant:caller",
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.VirtualMachine);
     }
 
     [Fact]
@@ -75,7 +113,7 @@ public sealed class IsolateCommandTests
 
         Assert.True(result.IsError);
         await service.DidNotReceiveWithAnyArgs()
-            .ExecuteAsync(null!, null!, TestContext.Current.CancellationToken);
+            .ExecuteAsync(null!, null!, TestContext.Current.CancellationToken, null);
     }
 
     [Fact]
@@ -85,7 +123,8 @@ public sealed class IsolateCommandTests
         service.ExecuteAsync(
                 Arg.Any<IsolateOptions>(),
                 Arg.Any<string>(),
-                Arg.Any<CancellationToken>())
+                Arg.Any<CancellationToken>(),
+                Arg.Any<string?>())
             .ThrowsAsync(new ArmRequestException(403, "sensitive backend operation"));
         var caller = Substitute.For<IIsolationCallerContext>();
         caller.HasIsolationPermission().Returns(true);
@@ -104,9 +143,10 @@ public sealed class IsolateCommandTests
     [Fact]
     public void ToolDefinitionDocumentsTaskManagementActions()
     {
-        var tool = IsolateCommand.CreateToolDefinition();
+        var tool = IsolateCommand.CreateToolDefinition(IsolationTargetType.AppService);
 
-        Assert.Equal(IsolateCommand.ToolName, tool.Name);
+        Assert.Equal(IsolateCommand.AppServiceToolName, tool.Name);
+        Assert.Contains("Function App", tool.Description, StringComparison.Ordinal);
         Assert.Contains("ASE", tool.Description, StringComparison.Ordinal);
         Assert.True(tool.Annotations?.DestructiveHint);
         var actions = tool.InputSchema.GetProperty("oneOf").EnumerateArray().ToArray();
@@ -152,12 +192,14 @@ public sealed class IsolateCommandTests
             new ServerOptions(null, readOnly),
             NullLogger<IsolateCommand>.Instance);
 
-    private static CallToolRequestParams Request(string json)
+    private static CallToolRequestParams Request(
+        string json,
+        string toolName = IsolateCommand.AppServiceToolName)
     {
         using var document = JsonDocument.Parse(json);
         return new CallToolRequestParams
         {
-            Name = IsolateCommand.ToolName,
+            Name = toolName,
             Arguments = document.RootElement.EnumerateObject()
                 .ToDictionary(property => property.Name, property => property.Value.Clone())
         };

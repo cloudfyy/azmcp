@@ -22,16 +22,16 @@ public sealed class HttpIsolationCallerContext(
     public string GetRequiredCallerId()
     {
         var user = httpContextAccessor.HttpContext?.User
-            ?? throw new UnauthorizedAccessException("isolate requires an authenticated HTTP caller.");
+            ?? throw new UnauthorizedAccessException("Resource isolation requires an authenticated HTTP caller.");
         if (user.Identity?.IsAuthenticated != true)
         {
-            throw new UnauthorizedAccessException("isolate requires an authenticated HTTP caller.");
+            throw new UnauthorizedAccessException("Resource isolation requires an authenticated HTTP caller.");
         }
 
         if (!EntraSettings.HasIsolationPermission(user))
         {
             throw new ToolInputException(
-                $"isolate requires the {EntraSettings.RequiredIsolationScope} scope or {EntraSettings.RequiredIsolationRole} role.",
+                $"Resource isolation requires the {EntraSettings.RequiredIsolationScope} scope or {EntraSettings.RequiredIsolationRole} role.",
                 403);
         }
 

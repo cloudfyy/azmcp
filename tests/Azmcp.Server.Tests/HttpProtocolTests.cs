@@ -202,14 +202,18 @@ public sealed class HttpProtocolTests()
         using var client = app.GetTestClient();
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
-        var tool = Assert.Single(await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken));
-
-        Assert.Equal(IsolateCommand.ToolName, tool.Name);
+        var tools = await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(2, tools.Count);
+        var tool = Assert.Single(tools, item => item.Name == IsolateCommand.AppServiceToolName);
         Assert.Equal(5, tool.ProtocolTool.InputSchema.GetProperty("oneOf").GetArrayLength());
         Assert.True(tool.ProtocolTool.OutputSchema?.GetProperty("properties")
             .TryGetProperty("manualRollbackSteps", out _));
         Assert.True(tool.ProtocolTool.OutputSchema?.GetProperty("properties")
             .TryGetProperty("operations", out _));
+        Assert.Contains(
+            tools,
+            item => item.Name == IsolateCommand.VirtualMachineToolName
+                && item.ProtocolTool.Description?.Contains("Virtual Machine", StringComparison.Ordinal) == true);
     }
 
     [Fact]
@@ -220,10 +224,12 @@ public sealed class HttpProtocolTests()
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
         var tools = await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
-        Assert.Equal(IsolateCommand.ToolName, Assert.Single(tools).Name);
+        Assert.Equal(
+            [IsolateCommand.AppServiceToolName, IsolateCommand.VirtualMachineToolName],
+            tools.Select(tool => tool.Name));
 
         var result = await mcp.CallToolAsync(
-            IsolateCommand.ToolName,
+            IsolateCommand.AppServiceToolName,
             new Dictionary<string, object?>
             {
                 ["action"] = "preview",
@@ -242,7 +248,7 @@ public sealed class HttpProtocolTests()
         const string resourceId =
             "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.Web/sites/app-test";
         var service = Substitute.For<IIsolationService>();
-        service.ExecuteAsync(Arg.Any<IsolateOptions>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        service.ExecuteAsync(Arg.Any<IsolateOptions>(), Arg.Any<string>(), Arg.Any<CancellationToken>(), Arg.Any<string?>())
             .Returns(new IsolateResult(
                 "preview", "ready-for-confirmation", Guid.NewGuid(), resourceId,
                 [], [], null, "confirm explicitly", []));
@@ -251,7 +257,7 @@ public sealed class HttpProtocolTests()
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
         var result = await mcp.CallToolAsync(
-            IsolateCommand.ToolName,
+            IsolateCommand.AppServiceToolName,
             new Dictionary<string, object?>
             {
                 ["action"] = "preview",
@@ -264,7 +270,83 @@ public sealed class HttpProtocolTests()
         await service.Received(1).ExecuteAsync(
             Arg.Is<IsolateOptions>(options => options.Target == resourceId),
             Arg.Any<string>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.AppService);
+    }
+
+    [Fact]
+    public async Task LegacyIsolateNameRemainsCallableForWebAndFunctionApps()
+    {
+        const string resourceId =
+            "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.Web/sites/app-test";
+        var service = Substitute.For<IIsolationService>();
+        service.ExecuteAsync(
+                Arg.Any<IsolateOptions>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>(),
+                Arg.Any<string?>())
+            .Returns(new IsolateResult(
+                "preview", "ready-for-confirmation", Guid.NewGuid(), resourceId,
+                [], [], null, "confirm explicitly", []));
+        await using var app = await StartAsync(isolationEnabled: true, isolationService: service);
+        using var client = app.GetTestClient();
+        await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
+
+        var listedTools = await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(listedTools, tool => tool.Name == IsolateCommand.LegacyAppServiceToolName);
+
+        var result = await mcp.CallToolAsync(
+            IsolateCommand.LegacyAppServiceToolName,
+            new Dictionary<string, object?>
+            {
+                ["action"] = "preview",
+                ["target"] = resourceId,
+                ["ticket"] = "INC-LEGACY-42"
+            },
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsError);
+        await service.Received(1).ExecuteAsync(
+            Arg.Is<IsolateOptions>(options => options.Target == resourceId),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.AppService);
+    }
+
+    [Fact]
+    public async Task AuthorizedClientCanRouteVirtualMachineTool()
+    {
+        const string resourceId =
+            "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-test";
+        var service = Substitute.For<IIsolationService>();
+        service.ExecuteAsync(
+                Arg.Any<IsolateOptions>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>(),
+                Arg.Any<string?>())
+            .Returns(new IsolateResult(
+                "preview", "ready-for-confirmation", Guid.NewGuid(), resourceId,
+                [], [], null, "confirm explicitly", []));
+        await using var app = await StartAsync(isolationEnabled: true, isolationService: service);
+        using var client = app.GetTestClient();
+        await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
+
+        var result = await mcp.CallToolAsync(
+            IsolateCommand.VirtualMachineToolName,
+            new Dictionary<string, object?>
+            {
+                ["action"] = "preview",
+                ["target"] = resourceId,
+                ["ticket"] = "INC-VM-42"
+            },
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsError);
+        await service.Received(1).ExecuteAsync(
+            Arg.Is<IsolateOptions>(options => options.Target == resourceId),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.VirtualMachine);
     }
 
     [Fact]
@@ -274,7 +356,7 @@ public sealed class HttpProtocolTests()
             "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.Web/sites/app-test";
         var operationId = Guid.NewGuid();
         var service = Substitute.For<IIsolationService>();
-        service.ExecuteAsync(Arg.Any<IsolateOptions>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        service.ExecuteAsync(Arg.Any<IsolateOptions>(), Arg.Any<string>(), Arg.Any<CancellationToken>(), Arg.Any<string?>())
             .Returns(new IsolateResult(
                 "query",
                 "query-results",
@@ -310,7 +392,7 @@ public sealed class HttpProtocolTests()
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
         var result = await mcp.CallToolAsync(
-            IsolateCommand.ToolName,
+            IsolateCommand.AppServiceToolName,
             new Dictionary<string, object?>
             {
                 ["action"] = "query",
@@ -330,7 +412,8 @@ public sealed class HttpProtocolTests()
                 && options.Target == resourceId
                 && options.Limit == 10),
             Arg.Any<string>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.AppService);
     }
 
     [Fact]
@@ -354,7 +437,8 @@ public sealed class HttpProtocolTests()
         isolation.ExecuteAsync(
                 Arg.Any<IsolateOptions>(),
                 Arg.Any<string>(),
-                Arg.Any<CancellationToken>())
+                Arg.Any<CancellationToken>(),
+                Arg.Any<string?>())
             .Returns(ApprovalRequired(operationId, digest));
         await using var app = await StartAsync(
             isolationEnabled: true,
@@ -363,7 +447,7 @@ public sealed class HttpProtocolTests()
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
         var result = await mcp.CallToolAsync(
-            IsolateCommand.ToolName,
+            IsolateCommand.AppServiceToolName,
             ConfirmArguments(operationId, digest),
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -372,7 +456,8 @@ public sealed class HttpProtocolTests()
         await isolation.Received(1).ExecuteAsync(
             Arg.Is<IsolateOptions>(options => options.Confirmation == null),
             Arg.Any<string>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.AppService);
     }
 
     [Fact]
@@ -386,7 +471,8 @@ public sealed class HttpProtocolTests()
         isolation.ExecuteAsync(
                 Arg.Any<IsolateOptions>(),
                 Arg.Any<string>(),
-                Arg.Any<CancellationToken>())
+                Arg.Any<CancellationToken>(),
+                Arg.Any<string?>())
             .Returns(call =>
                 call.Arg<IsolateOptions>().Confirmation is null
                     ? Task.FromResult(ApprovalRequired(operationId, digest))
@@ -414,7 +500,7 @@ public sealed class HttpProtocolTests()
             });
 
         var result = await mcp.CallToolAsync(
-            IsolateCommand.ToolName,
+            IsolateCommand.AppServiceToolName,
             ConfirmArguments(operationId, digest),
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -438,12 +524,14 @@ public sealed class HttpProtocolTests()
         await isolation.Received(2).ExecuteAsync(
             Arg.Any<IsolateOptions>(),
             Arg.Any<string>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.AppService);
         await isolation.Received(1).ExecuteAsync(
             Arg.Is<IsolateOptions>(options =>
                 options.Confirmation == $"APPROVE {operationId:D} {digest}"),
             Arg.Any<string>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.AppService);
     }
 
     [Fact]
@@ -455,7 +543,8 @@ public sealed class HttpProtocolTests()
         isolation.ExecuteAsync(
                 Arg.Any<IsolateOptions>(),
                 Arg.Any<string>(),
-                Arg.Any<CancellationToken>())
+                Arg.Any<CancellationToken>(),
+                Arg.Any<string?>())
             .Returns(ApprovalRequired(operationId, digest));
         await using var app = await StartAsync(
             isolationEnabled: true,
@@ -471,7 +560,7 @@ public sealed class HttpProtocolTests()
                 }));
 
         var result = await mcp.CallToolAsync(
-            IsolateCommand.ToolName,
+            IsolateCommand.AppServiceToolName,
             ConfirmArguments(operationId, digest),
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -479,7 +568,8 @@ public sealed class HttpProtocolTests()
         await isolation.Received(2).ExecuteAsync(
             Arg.Is<IsolateOptions>(options => options.Confirmation == null),
             Arg.Any<string>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.AppService);
     }
 
     [Fact]
@@ -513,7 +603,7 @@ public sealed class HttpProtocolTests()
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
         var result = await mcp.CallToolAsync(
-            IsolateCommand.ToolName,
+            IsolateCommand.AppServiceToolName,
             new Dictionary<string, object?>
             {
                 ["action"] = "preview",
@@ -568,7 +658,8 @@ public sealed class HttpProtocolTests()
                 isolationService.ExecuteAsync(
                         Arg.Any<IsolateOptions>(),
                         Arg.Any<string>(),
-                        Arg.Any<CancellationToken>())
+                        Arg.Any<CancellationToken>(),
+                        Arg.Any<string?>())
                     .Returns(new IsolateResult(
                         "preview",
                         "ready-for-confirmation",

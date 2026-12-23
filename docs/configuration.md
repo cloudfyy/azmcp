@@ -22,20 +22,20 @@ Values shown for `appsettings.json` are the committed defaults.
 | JSON key | Environment variable | Default | Description |
 | --- | --- | --- | --- |
 | `AzureAuth:Cloud` | `AzureAuth__Cloud` | `AzureChina` | `AzurePublic` or `AzureChina`; selects Entra, ARM, PostgreSQL, and Graph endpoints. Other values fail startup. |
-| `AzureAuth:Strategy` | `AzureAuth__Strategy` | `HostingEnvironmentIdentity` | HTTP downstream identity. `isolate` requires this value. |
+| `AzureAuth:Strategy` | `AzureAuth__Strategy` | `HostingEnvironmentIdentity` | HTTP downstream identity. Resource-isolation tools require this value. |
 | `AzureAuth:ManagedIdentityClientId` | `AzureAuth__ManagedIdentityClientId` | empty | User-assigned managed identity client ID. Empty selects system-assigned identity. Applies to the hosting identity. |
 | `Entra:TenantId` | `Entra__TenantId` | empty | Required nonempty tenant UUID for HTTP; optionally restricts the Azure CLI credential to that tenant. |
 | `Entra:ClientId` | `Entra__ClientId` | empty | Required nonempty server application client UUID for HTTP. |
 | `Entra:ClientSecret` | `Entra__ClientSecret` | not set | Required for HTTP OBO; not required for hosting-identity mode. |
 | `Mcp:Resource` | `Mcp__Resource` | `http://localhost:5000/mcp` | HTTP protected-resource identifier advertised to clients; see [HTTP configuration](#http-configuration). |
-| `Isolation:Enabled` | `Isolation__Enabled` | `false` | Enables the HTTP-only `isolate` MCP tool after all other required isolation settings are configured. |
+| `Isolation:Enabled` | `Isolation__Enabled` | `false` | Enables the HTTP-only `isolate_web_or_function_app` and `isolate_virtual_machine` MCP tools after all required isolation settings are configured. |
 | `Isolation:PostgresHost` | `Isolation__PostgresHost` | empty | Azure PostgreSQL Flexible Server FQDN used by the control service. |
 | `Isolation:PostgresDatabase` | `Isolation__PostgresDatabase` | `inventory` | Inventory and isolation-operation database. |
 | `Isolation:PostgresUsername` | `Isolation__PostgresUsername` | empty | PostgreSQL Entra principal for the control App Service identity. |
 | `Isolation:ArmApiVersion` | `Isolation__ArmApiVersion` | `2024-04-01` | ARM API version used for Web App and Function App isolation. |
 | `Isolation:ComputeArmApiVersion` | `Isolation__ComputeArmApiVersion` | `2024-07-01` | ARM API version used to read VM network profiles. |
 | `Isolation:NetworkArmApiVersion` | `Isolation__NetworkArmApiVersion` | `2024-05-01` | ARM API version used for NIC and NSG operations. |
-| `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Configurable exact resource-ID blocklist used to protect control-plane resources from `isolate`. Include the Automation Account, PostgreSQL server, and control App Service. The control-plane Bicep derives all three IDs automatically. |
+| `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Configurable exact resource-ID blocklist used to protect control-plane resources from isolation tools. Include the Automation Account, PostgreSQL server, and control App Service. The control-plane Bicep derives all three IDs automatically. |
 | `Isolation:LogToPostgres` | `Isolation__LogToPostgres` | `true` | Writes structured Serilog events to `isolation.service_logs` when isolation is enabled. |
 | `Isolation:Notification:Enabled` | `Isolation__Notification__Enabled` | `false` | Enables terminal-operation email only when at least one recipient is configured. |
 | `Isolation:Notification:SenderUserId` | `Isolation__Notification__SenderUserId` | empty | Microsoft 365 sender mailbox UPN/email or object ID. |
@@ -110,7 +110,7 @@ dotnet .\azmcp-quar.dll [server start] [--urls <binding>] [--read-only]
 | Option | Default | Description |
 | --- | --- | --- |
 | `--urls` | `http://localhost:5000` | One HTTPS origin or HTTP loopback origin, without a path other than `/`, user info, query, or fragment. |
-| `--read-only` | off | Hide `isolate`, reject tool calls, and do not start the PostgreSQL worker. |
+| `--read-only` | off | Hide both isolation tools, reject tool calls, and do not start the PostgreSQL worker. |
 
 Specify each option at most once. `--urls` sets the listener, whereas `Mcp__Resource` is the
 externally visible resource identifier advertised to clients.
@@ -119,7 +119,7 @@ externally visible resource identifier advertised to clients.
 
 The credential chain tries environment credentials, managed identity, then Azure CLI.
 For managed identity, leave `AzureAuth__ManagedIdentityClientId` empty for the system-assigned
-identity or set it to the user-assigned identity's client ID. The `isolate` control identity
+identity or set it to the user-assigned identity's client ID. The isolation control identity
 requires the resource-specific App Service or VM role (as applicable) and the PostgreSQL grants documented in the
 [isolation guide](isolation-mcp.md); it must not be granted permission to the protected
 control App Service.
@@ -160,12 +160,12 @@ HTTP requires a valid Microsoft Entra access token; MCP access cannot be anonymo
    delegated permission to those scopes. Grant the consent required by the tenant. This sample
    does not provide dynamic client registration or a login UI.
 4. Define application roles `Mcp.Tools.Basic.All` and `Mcp.Tools.Isolate.All` for
-   application callers. Authorization for `isolate` requires its permission in addition to the
+   application callers. Authorization for either isolation tool requires its permission in addition to the
    base MCP permission. See the [isolation guide](isolation-mcp.md).
 5. Grant the dedicated isolation identity the organization-approved resource-specific role separately
    through the [organization RBAC deployment](organization-rbac.md), and grant the control
    identity PostgreSQL access. The calling user is authorized by the MCP scopes/roles and incident
-   process, not by direct Azure RBAC for `isolate`.
+   process, not by direct Azure RBAC for the MCP caller.
 
 ### Custom agents using client credentials
 
@@ -180,7 +180,7 @@ roles.
 2. In the agent application's **API permissions**, add the server application's **Application
    permissions** `Mcp.Tools.Basic.All`, then grant tenant admin consent. Grant
    `Mcp.Tools.Isolate.All` in addition to `Mcp.Tools.Basic.All` only if this agent is
-   specifically approved to use `isolate`.
+   specifically approved to use the isolation tools.
 3. Configure the agent to request a token for
    `api://<server-app-client-id>/.default` with its tenant, client ID, and client credential.
    Attach the access token as `Authorization: Bearer <access-token>` on requests to
@@ -252,7 +252,7 @@ managed, or CLI identity for downstream Azure operations. An OBO client secret i
 HTTP callers still need the exact delegated scope `Mcp.Tools.Basic` or application role
 `Mcp.Tools.Basic.All`; define and assign that role explicitly for application callers.
 All authorized callers share the hosting identity's Azure permissions. OBO mode remains a
-generic hosting option, but `isolate` rejects it and it is not used by this application.
+generic hosting option, but the isolation tools reject it and it is not used by this application.
 
 ### Listener, metadata, and deployment
 
@@ -290,8 +290,8 @@ Invoke-RestMethod http://localhost:5000/.well-known/oauth-protected-resource/mcp
   identity.
 - **PostgreSQL logging fails:** check the control identity's `INSERT` grant on
   `isolation.service_logs`, the isolation migration, and Serilog SelfLog messages on stderr.
-- **Tool missing:** check whether `--read-only` was supplied. `isolate` additionally requires
+- **Tool missing:** check whether `--read-only` was supplied. Isolation tools additionally require
   `Isolation__Enabled=true` and `Mcp.Tools.Isolate` or its application role.
 
-Default offline checks do not perform a real Azure operation. Live `isolate` permission and
+Default offline checks do not perform a real Azure operation. Live isolation permission and
 PostgreSQL validation remains necessary before production use.

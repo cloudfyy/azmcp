@@ -555,13 +555,14 @@ The client must hold:
 
 or the equivalent application roles.
 
-Verify `tools/list` exposes `isolate`. For the first smoke test, exercise only the read and planning
-path with `preview`:
+Verify `tools/list` exposes `isolate_web_or_function_app` and `isolate_virtual_machine`. The
+following example assumes an approved Web App or Function App target; use `isolate_virtual_machine`
+for a VM. For the first smoke test, exercise only the read and planning path with `preview`:
 
 ```powershell
 $ApprovedTestResourceId = '<approved-test-resource-id>'
 $PreviewRequest = @{
-    name = 'isolate'
+    name = 'isolate_web_or_function_app'
     arguments = @{
         action = 'preview'
         target = $ApprovedTestResourceId
@@ -604,7 +605,7 @@ general production smoke test. Use the `operationId` and `planDigest` returned b
 
 ```json
 {
-  "name": "isolate",
+  "name": "isolate_web_or_function_app",
   "arguments": {
     "action": "confirm",
     "operationId": "<preview-operation-id>",
@@ -622,7 +623,7 @@ Poll with the original operation ID:
 
 ```json
 {
-  "name": "isolate",
+  "name": "isolate_web_or_function_app",
   "arguments": {
     "action": "status",
     "operationId": "<preview-operation-id>"
@@ -682,7 +683,7 @@ Do not consider the rollout complete until:
 - no recurring PostgreSQL claim or lease errors appear;
 - the control PostgreSQL Entra role and grants pass the verification in
   [postgres-control-principal.md](postgres-control-principal.md);
-- an authorized `tools/list` exposes `isolate`;
+- an authorized `tools/list` exposes both resource-specific isolation tools;
 - preview creates one `PendingApproval` operation without an ARM write;
 - the inventory Runbook has published successfully and completes a manual scan;
 - an actual confirm/PATCH test has been performed only on an approved test target, or intentionally

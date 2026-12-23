@@ -1,8 +1,14 @@
-# Azure resource `isolate` through MCP
+# Azure resource isolation through MCP
 
-The `isolate` operation is hosted by the existing ASP.NET Core MCP server. It is **not** a
-second REST service: App Service runs the control application in HTTP mode, clients call the
-`/mcp` MCP endpoint, and tool discovery exposes only `isolate` when it is enabled and authorized.
+The `isolate_web_or_function_app` and `isolate_virtual_machine` tools are hosted by the existing
+ASP.NET Core MCP server. This is **not** a second REST service: App Service runs the control
+application in HTTP mode, clients call the same `/mcp` endpoint, and MCP tool discovery exposes
+both tools when isolation is enabled and authorized. Both tools share the same operation service,
+PostgreSQL queue, approval flow, and worker; each tool restricts operations to its resource family.
+The former `isolate` name remains callable as a compatibility alias for Web App and Function App
+clients, but is intentionally omitted from `tools/list` to avoid duplicate choices. It cannot be
+used for VM operations. New clients should select the matching resource-specific tool. The MCP
+endpoint itself remains `/mcp`.
 Clients do not download an executable; they configure an HTTP MCP URL and OAuth authentication.
 
 The implementation does not deploy the control App Service or grant Azure write permission. The repository
@@ -24,7 +30,7 @@ The output contains resource IDs only and no credentials.
 
 ## Safety model
 
-`isolate` manages an operation lifecycle on one MCP tool:
+Each resource-specific tool manages the same operation lifecycle:
 
 1. `preview` resolves an IP or hostname against the latest complete PostgreSQL inventory generation,
    or verifies a direct Web App, Function App, or Virtual Machine resource ID with Azure Resource Manager (ARM).
@@ -47,6 +53,8 @@ The server:
 - requires explicit selection when an IP or hostname maps to multiple resources;
 - rejects stale inventory for IP and hostname lookup; direct resource IDs do not require inventory;
 - returns `already-isolated` when App Service public access is already disabled;
+- limits Web App and Function App operations to `isolate_web_or_function_app`, and VM operations to
+  `isolate_virtual_machine`;
 - records an audit preview in PostgreSQL but performs no Azure write;
 - binds confirmation to the authenticated caller, operation ID, plan digest, target, ticket, and
   baseline;
@@ -92,7 +100,7 @@ The HTTP MCP endpoint retains the existing:
 - delegated scope `Mcp.Tools.Basic`, or
 - application role `Mcp.Tools.Basic.All`.
 
-`isolate` additionally requires:
+Both isolation tools additionally require:
 
 - delegated scope `Mcp.Tools.Isolate`, or
 - application role `Mcp.Tools.Isolate.All`.
@@ -199,7 +207,7 @@ the hosting identity's Azure RBAC, approval, and baseline verification.
 
 ```json
 {
-  "name": "isolate",
+  "name": "isolate_web_or_function_app",
   "arguments": {
     "action": "preview",
     "target": "20.10.20.30",
@@ -216,7 +224,7 @@ For direct resource ID lookup, for example:
 
 ```json
 {
-  "name": "isolate",
+  "name": "isolate_web_or_function_app",
   "arguments": {
     "action": "preview",
     "target": "/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<app>",
@@ -243,7 +251,7 @@ Use only values returned by the preview:
 
 ```json
 {
-  "name": "isolate",
+  "name": "isolate_web_or_function_app",
   "arguments": {
     "action": "confirm",
     "operationId": "<preview-operation-id>",
@@ -270,7 +278,7 @@ or a tampered MRTR request state.
 
 ```json
 {
-  "name": "isolate",
+  "name": "isolate_web_or_function_app",
   "arguments": {
     "action": "status",
     "operationId": "<preview-operation-id>"
@@ -300,7 +308,7 @@ including `Expired` and `Isolated`, cannot be cancelled.
 
 ```json
 {
-  "name": "isolate",
+  "name": "isolate_web_or_function_app",
   "arguments": {
     "action": "cancel",
     "operationId": "<operation-id>",
@@ -319,7 +327,7 @@ ID used for an operation. Results are limited to operations created by the authe
 
 ```json
 {
-  "name": "isolate",
+  "name": "isolate_web_or_function_app",
   "arguments": {
     "action": "query",
     "target": "/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<app>",
@@ -477,7 +485,7 @@ Offline tests cover:
 - write-error reconciliation;
 - non-retry behavior for unknown outcomes;
 - PostgreSQL queue/lease claiming and bounded retry;
-- dedicated isolate discovery permission;
+- dedicated isolation-tool discovery permission;
 - Copilot-compatible MRTR elicitation plus explicit-confirmation fallback;
 - Graph notification outbox, recipient-empty skip, sender/recipient validation, and 202 acceptance;
 - Serilog source classification and safe structured-property filtering;
@@ -499,7 +507,7 @@ The `source_kind` column distinguishes:
 
 | Source kind | Examples |
 | --- | --- |
-| `mcp-command` | the `isolate` MCP command |
+| `mcp-command` | the resource-specific isolation MCP tool |
 | `isolation-service` | preview, claim, baseline, and verification orchestration |
 | `isolation-worker` | PostgreSQL queue polling, lease processing, retry, and verification |
 | `notification-worker` | PostgreSQL notification outbox polling and retry |

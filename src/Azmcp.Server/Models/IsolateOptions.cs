@@ -21,7 +21,7 @@ public sealed record IsolateOptions(
     {
         if (arguments is null)
         {
-            throw new ToolInputException("The isolate arguments are required.");
+            throw new ToolInputException("The isolation tool arguments are required.");
         }
 
         var action = ReadRequiredString(arguments, "action");

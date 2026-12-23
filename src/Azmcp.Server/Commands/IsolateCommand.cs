@@ -21,7 +21,9 @@ public sealed class IsolateCommand(
     ServerOptions options,
     ILogger<IsolateCommand> logger)
 {
-    public const string ToolName = "isolate";
+    public const string AppServiceToolName = "isolate_web_or_function_app";
+    public const string VirtualMachineToolName = "isolate_virtual_machine";
+    public const string LegacyAppServiceToolName = "isolate";
 
     public ValueTask<CallToolResult> CallToolAsync(
         RequestContext<CallToolRequestParams> request,
@@ -35,26 +37,27 @@ public sealed class IsolateCommand(
     {
         var invocationId = Guid.NewGuid();
         var started = Stopwatch.GetTimestamp();
-        logger.LogInformation("Tool {ToolName} started. InvocationId={InvocationId}", ToolName, invocationId);
+        var toolName = request?.Name ?? "unknown";
+        logger.LogInformation("Tool {ToolName} started. InvocationId={InvocationId}", toolName, invocationId);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (request?.Name != ToolName)
+            if (!TryGetTargetResourceType(request?.Name, out var targetResourceType))
             {
                 throw new ToolInputException("Unknown tool. Call tools/list to discover available tools.", 404);
             }
 
             if (options.ReadOnly)
             {
-                throw new ToolInputException("isolate is unavailable in read-only mode.", 403);
+                throw new ToolInputException("Resource isolation tools are unavailable in read-only mode.", 403);
             }
 
             if (!settings.Enabled)
             {
-                throw new ToolInputException("isolate is not enabled on this server.", 503);
+                throw new ToolInputException("Resource isolation tools are not enabled on this server.", 503);
             }
 
-            var arguments = IsolateOptions.Parse(request.Arguments);
+            var arguments = IsolateOptions.Parse(request!.Arguments);
             var actorId = callerContext.GetRequiredCallerId();
             var mrtrDecision = TryResolveMrtrApproval(request!, arguments);
             if (mrtrDecision == ElicitationDecision.Accepted)
@@ -67,7 +70,11 @@ public sealed class IsolateCommand(
                 };
             }
 
-            var result = await service.ExecuteAsync(arguments, actorId, cancellationToken);
+            var result = await service.ExecuteAsync(
+                arguments,
+                actorId,
+                cancellationToken,
+                targetResourceType);
             if (arguments.Action == "confirm"
                 && mrtrDecision != ElicitationDecision.Accepted
                 && arguments.Confirmation is null
@@ -99,7 +106,11 @@ public sealed class IsolateCommand(
                     {
                         Confirmation = GetExpectedConfirmation(result)
                     };
-                    result = await service.ExecuteAsync(arguments, actorId, cancellationToken);
+                    result = await service.ExecuteAsync(
+                        arguments,
+                        actorId,
+                        cancellationToken,
+                        targetResourceType);
                 }
                 else if (elicitation == ElicitationDecision.Declined)
                 {
@@ -123,7 +134,7 @@ public sealed class IsolateCommand(
                 AzmcpJsonContext.Default.IsolateResult);
             logger.LogInformation(
                 "Tool {ToolName} succeeded. InvocationId={InvocationId} DurationMs={DurationMs} Action={Action} Status={Status}",
-                ToolName, invocationId, Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                toolName, invocationId, Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 result.Action, result.Status);
             return new CallToolResult
             {
@@ -140,7 +151,7 @@ public sealed class IsolateCommand(
         {
             logger.LogInformation(
                 "Tool {ToolName} cancelled. InvocationId={InvocationId} DurationMs={DurationMs}",
-                ToolName, invocationId, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                toolName, invocationId, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             throw;
         }
         catch (Exception exception)
@@ -149,7 +160,7 @@ public sealed class IsolateCommand(
             var level = error.Status < 500 ? LogLevel.Warning : LogLevel.Error;
             logger.Log(level,
                 "Tool {ToolName} failed. InvocationId={InvocationId} DurationMs={DurationMs} Status={Status} ExceptionType={ExceptionType}",
-                ToolName, invocationId, Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                toolName, invocationId, Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 error.Status, exception.GetType().Name);
             return new CallToolResult
             {
@@ -313,13 +324,24 @@ public sealed class IsolateCommand(
         Unavailable
     }
 
-    public static Tool CreateToolDefinition() => new()
+    public static Tool CreateToolDefinition(string targetResourceType)
     {
-        Name = ToolName,
-        Description = """
-            Previews, confirms, queries, or cancels isolation of an Azure Web App, Function App, or Virtual Machine.
-            ASE-hosted apps are not supported. Virtual Machines are isolated by attaching deny-all
-            inbound and outbound NSGs to every NIC.
+        var toolName = GetToolName(targetResourceType);
+        var targetDescription = targetResourceType == IsolationTargetType.VirtualMachine
+            ? "Virtual Machine"
+            : "Web App or Function App";
+        var methodDescription = targetResourceType == IsolationTargetType.VirtualMachine
+            ? "attaching deny-all inbound and outbound NSGs to every NIC"
+            : "setting publicNetworkAccess to Disabled";
+        var unsupportedDescription = targetResourceType == IsolationTargetType.AppService
+            ? "ASE-hosted apps are not supported. "
+            : string.Empty;
+        return new Tool
+        {
+            Name = toolName,
+            Description = $"""
+            Previews, confirms, queries, or cancels isolation of an Azure {targetDescription}.
+            {unsupportedDescription}Isolation is performed by {methodDescription}.
             A preview performs no Azure writes, records an audit preview in PostgreSQL, checks the
             latest complete inventory generation for IP or hostname targets, or verifies a direct
             resource ID against Azure ARM without inventory confirmation. It returns candidates plus
@@ -333,149 +355,170 @@ public sealed class IsolateCommand(
             and atomically cancels only unexpired PendingApproval or Queued operations. action=query
             searches the caller's own operations by IP address, hostname, or exact resource ID and
             returns a flat operations array suitable for table display.
-            The worker rechecks the ARM baseline before changing App Service publicNetworkAccess or
-            attaching VM isolation NSGs, then verifies the result with ARM readback. It never executes rollback.
+            The worker rechecks the ARM baseline before changing publicNetworkAccess or attaching
+            VM isolation NSGs, then verifies the result with ARM readback. It never executes rollback.
             """,
-        Annotations = new ToolAnnotations
-        {
-            Title = "Manage Azure Resource Isolation Tasks",
-            ReadOnlyHint = false,
-            DestructiveHint = true,
-            IdempotentHint = true,
-            OpenWorldHint = true
-        },
-        InputSchema = JsonSerializer.Deserialize(
-            """
+            Annotations = new ToolAnnotations
             {
-              "type": "object",
-              "oneOf": [
+                Title = $"Manage {targetDescription} Isolation",
+                ReadOnlyHint = false,
+                DestructiveHint = true,
+                IdempotentHint = true,
+                OpenWorldHint = true
+            },
+            InputSchema = JsonSerializer.Deserialize(
+                """
                 {
                   "type": "object",
-                  "properties": {
-                    "action": { "const": "preview" },
-                    "target": {
-                      "type": "string",
-                      "description": "IP address or DNS hostname to resolve from inventory, or the exact Azure Web App, Function App, or Virtual Machine resource ID to verify directly with ARM.",
-                      "minLength": 1,
-                      "maxLength": 2048
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": { "const": "preview" },
+                        "target": {
+                          "type": "string",
+                          "description": "IP address or DNS hostname to resolve from inventory, or an exact resource ID supported by this tool.",
+                          "minLength": 1,
+                          "maxLength": 2048
+                        },
+                        "hostname": {
+                          "type": "string",
+                          "description": "Optional normalized hostname that provides additional incident context."
+                        },
+                        "port": {
+                          "type": "integer",
+                          "description": "Optional ingress port recorded for the incident.",
+                          "minimum": 1,
+                          "maximum": 65535
+                        },
+                        "path": {
+                          "type": "string",
+                          "description": "Optional HTTP path beginning with slash, recorded for evidence.",
+                          "maxLength": 2048
+                        },
+                        "ticket": {
+                          "type": "string",
+                          "description": "Incident or change ticket that authorizes this preview.",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "selectedResourceId": {
+                          "type": "string",
+                          "description": "Exact resource ID selected from the candidates supported by this tool."
+                        }
+                      },
+                      "required": ["action", "target", "ticket"],
+                      "additionalProperties": false
                     },
-                    "hostname": {
-                      "type": "string",
-                      "description": "Optional normalized hostname that provides additional incident context."
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": { "const": "confirm" },
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "Operation ID returned by preview."
+                        },
+                        "planDigest": {
+                          "type": "string",
+                          "description": "SHA-256 plan digest returned by preview.",
+                          "minLength": 64,
+                          "maxLength": 64
+                        },
+                        "confirmation": {
+                          "type": "string",
+                          "description": "Exact APPROVE text returned by preview. Omit to request MCP elicitation or receive the explicit-confirmation fallback."
+                        }
+                      },
+                      "required": ["action", "operationId", "planDigest"],
+                      "additionalProperties": false
                     },
-                    "port": {
-                      "type": "integer",
-                      "description": "Optional ingress port recorded for the incident.",
-                      "minimum": 1,
-                      "maximum": 65535
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": { "const": "status" },
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "Operation ID returned by preview or confirm."
+                        }
+                      },
+                      "required": ["action", "operationId"],
+                      "additionalProperties": false
                     },
-                    "path": {
-                      "type": "string",
-                      "description": "Optional HTTP path beginning with slash, recorded for evidence.",
-                      "maxLength": 2048
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": { "const": "cancel" },
+                        "operationId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "Operation ID returned by preview. Only unexpired PendingApproval or Queued operations can be cancelled."
+                        },
+                        "reason": {
+                          "type": "string",
+                          "description": "Optional audit reason for cancellation.",
+                          "maxLength": 512
+                        }
+                      },
+                      "required": ["action", "operationId"],
+                      "additionalProperties": false
                     },
-                    "ticket": {
-                      "type": "string",
-                      "description": "Incident or change ticket that authorizes this preview.",
-                      "minLength": 1,
-                      "maxLength": 128
-                    },
-                    "selectedResourceId": {
-                      "type": "string",
-                      "description": "Exact Web App, Function App, or Virtual Machine resource ID selected from the returned candidates."
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": { "const": "query" },
+                        "target": {
+                          "type": "string",
+                          "description": "Exact IP address, DNS hostname, or supported resource ID to search.",
+                          "minLength": 1,
+                          "maxLength": 2048
+                        },
+                        "operationStatus": {
+                          "type": "string",
+                          "description": "Optional exact operation status filter.",
+                          "enum": ["PendingApproval", "Queued", "Running", "Verifying", "Expired", "Cancelled", "Isolated", "Failed", "ManualRequired"]
+                        },
+                        "limit": {
+                          "type": "integer",
+                          "description": "Maximum matching operations to return, newest first.",
+                          "default": 20,
+                          "minimum": 1,
+                          "maximum": 100
+                        }
+                      },
+                      "required": ["action", "target"],
+                      "additionalProperties": false
                     }
-                  },
-                  "required": ["action", "target", "ticket"],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": { "const": "confirm" },
-                    "operationId": {
-                      "type": "string",
-                      "format": "uuid",
-                      "description": "Operation ID returned by preview."
-                    },
-                    "planDigest": {
-                      "type": "string",
-                      "description": "SHA-256 plan digest returned by preview.",
-                      "minLength": 64,
-                      "maxLength": 64
-                    },
-                    "confirmation": {
-                      "type": "string",
-                      "description": "Exact APPROVE text returned by preview. Omit to request MCP elicitation or receive the explicit-confirmation fallback."
-                    }
-                  },
-                  "required": ["action", "operationId", "planDigest"],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": { "const": "status" },
-                    "operationId": {
-                      "type": "string",
-                      "format": "uuid",
-                      "description": "Operation ID returned by preview or confirm."
-                    }
-                  },
-                  "required": ["action", "operationId"],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": { "const": "cancel" },
-                    "operationId": {
-                      "type": "string",
-                      "format": "uuid",
-                      "description": "Operation ID returned by preview. Only unexpired PendingApproval or Queued operations can be cancelled."
-                    },
-                    "reason": {
-                      "type": "string",
-                      "description": "Optional audit reason for cancellation.",
-                      "maxLength": 512
-                    }
-                  },
-                  "required": ["action", "operationId"],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": { "const": "query" },
-                    "target": {
-                      "type": "string",
-                      "description": "Exact IP address, DNS hostname, or Web App, Function App, or Virtual Machine resource ID to search.",
-                      "minLength": 1,
-                      "maxLength": 2048
-                    },
-                    "operationStatus": {
-                      "type": "string",
-                      "description": "Optional exact operation status filter.",
-                      "enum": ["PendingApproval", "Queued", "Running", "Verifying", "Expired", "Cancelled", "Isolated", "Failed", "ManualRequired"]
-                    },
-                    "limit": {
-                      "type": "integer",
-                      "description": "Maximum matching operations to return, newest first.",
-                      "default": 20,
-                      "minimum": 1,
-                      "maximum": 100
-                    }
-                  },
-                  "required": ["action", "target"],
-                  "additionalProperties": false
+                  ]
                 }
-              ]
-            }
-            """,
-            AzmcpJsonContext.Default.JsonElement),
-        OutputSchema = JsonSerializer.SerializeToElement(
-            AzmcpJsonContext.Default.IsolateResult.GetJsonSchemaAsNode(),
-            AzmcpJsonContext.Default.JsonNode)
-    };
+                """,
+                AzmcpJsonContext.Default.JsonElement),
+            OutputSchema = JsonSerializer.SerializeToElement(
+                AzmcpJsonContext.Default.IsolateResult.GetJsonSchemaAsNode(),
+                AzmcpJsonContext.Default.JsonNode)
+        };
+    }
+
+    public static string GetToolName(string targetResourceType) =>
+        targetResourceType switch
+        {
+            IsolationTargetType.AppService => AppServiceToolName,
+            IsolationTargetType.VirtualMachine => VirtualMachineToolName,
+            _ => throw new ArgumentOutOfRangeException(nameof(targetResourceType))
+        };
+
+    public static bool TryGetTargetResourceType(string? toolName, out string targetResourceType)
+    {
+        targetResourceType = toolName switch
+        {
+            AppServiceToolName => IsolationTargetType.AppService,
+            VirtualMachineToolName => IsolationTargetType.VirtualMachine,
+            LegacyAppServiceToolName => IsolationTargetType.AppService,
+            _ => string.Empty
+        };
+        return targetResourceType.Length > 0;
+    }
 
     private static ToolErrorResult MapException(Exception exception) =>
         exception switch
@@ -492,12 +535,12 @@ public sealed class IsolateCommand(
                     >= 500 => 502,
                     _ => 400
                 },
-                "Azure could not complete the App Service request. Check permission, state, and service availability."),
-            UnauthorizedAccessException => new(401, "The isolate caller or hosting identity is not authorized."),
+                "Azure could not complete the resource isolation request. Check permission, state, and service availability."),
+            UnauthorizedAccessException => new(401, "The isolation caller or hosting identity is not authorized."),
             CredentialUnavailableException => new(401, "No Azure credential is available for the control service."),
             AuthenticationFailedException => new(401, "Azure authentication failed for the control service."),
             RequestFailedException { Status: 401 } => new(401, "Azure rejected the control identity."),
-            RequestFailedException { Status: 403 } => new(403, "The control identity lacks the required App Service permission."),
+            RequestFailedException { Status: 403 } => new(403, "The control identity lacks the required resource isolation permission."),
             RequestFailedException { Status: 429 } => new(429, "Azure throttled the isolation request. Do not auto-retry the operation."),
             RequestFailedException { Status: >= 500 } => new(502, "Azure could not verify the isolation operation."),
             RequestFailedException => new(502, "Azure returned an unexpected isolation error."),

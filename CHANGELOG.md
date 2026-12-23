@@ -8,13 +8,15 @@
   scan logs required by a fresh PostgreSQL deployment.
 - Added an authenticated HTTP-only Azure MCP control server for App Service.
 - Added Entra delegated-user OBO and explicit hosting-identity authentication strategies.
-- Added a disabled-by-default, HTTP-only `isolate` MCP tool for inventory-confirmed App Service targets,
-  with PostgreSQL audit state, ARM baseline binding, readback verification, and manual restore commands.
+- Split resource isolation into disabled-by-default `isolate_web_or_function_app` and
+  `isolate_virtual_machine` MCP tools. Both share the PostgreSQL-backed approval and worker flow,
+  while restricting preview and operation management to their respective resource types.
+- Kept the former `isolate` tool name callable as an unlisted Web App/Function App compatibility alias.
 - Replaced the console-only logging provider with Serilog and added batched PostgreSQL audit
   logging with source-kind classification.
 - Added framework-dependent Windows App Service packaging.
 - Added offline HTTP protocol, isolation safety, ARM transport, and logging tests.
-- Added PostgreSQL-backed asynchronous isolation operations with App Service leases, bounded
+- Added PostgreSQL-backed asynchronous isolation operations with resource-scoped leases, bounded
   retries, status queries, MRTR Elicitation approval, and explicit confirmation fallback.
 - Added caller-scoped isolation task search by IP address, hostname, or resource ID, plus safe
   cancellation for `PendingApproval` and `Queued` operations.

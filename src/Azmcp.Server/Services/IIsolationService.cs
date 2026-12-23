@@ -7,5 +7,6 @@ public interface IIsolationService
     Task<IsolateResult> ExecuteAsync(
         IsolateOptions options,
         string actorId,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? requiredTargetResourceType = null);
 }

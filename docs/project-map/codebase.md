@@ -78,8 +78,8 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `McpToolRouter.cs` | 仅在非只读、功能启用且调用者有权限时暴露 `isolate` |
-| `IsolateCommand.cs` | 输入/输出 Schema、MCP 调用适配、MRTR/elicitation、错误清洗 |
+| `McpToolRouter.cs` | 仅在非只读、功能启用且调用者有权限时暴露资源专用隔离工具 |
+| `IsolateCommand.cs` | 资源专用工具 Schema、MCP 调用适配、MRTR/elicitation、错误清洗 |
 
 命令层不直接编写 SQL 或 ARM PATCH；它负责协议与领域服务之间的边界。
 

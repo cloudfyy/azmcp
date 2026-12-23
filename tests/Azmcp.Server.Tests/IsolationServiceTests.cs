@@ -208,13 +208,80 @@ public sealed class IsolationServiceTests
         await executor.DidNotReceiveWithAnyArgs().DisablePublicNetworkAsync(null!, null!, CancellationToken.None);
 
         repository.GetOperationAsync(stored.OperationId, Arg.Any<CancellationToken>()).Returns(stored);
-        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+        var ownershipError = await Assert.ThrowsAsync<ToolInputException>(() =>
             service.ExecuteAsync(Confirm(stored), "tenant:other", TestContext.Current.CancellationToken));
-        Assert.Equal(403, error.Status);
+        Assert.Equal(403, ownershipError.Status);
         var approval = await service.ExecuteAsync(
             Confirm(stored, includeConfirmation: false), Actor, TestContext.Current.CancellationToken);
         Assert.Equal("ApprovalRequired", approval.Status);
         await repository.DidNotReceiveWithAnyArgs().QueueAsync(Guid.Empty, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task AppServiceToolRejectsVirtualMachineResourceIdBeforeArmRead()
+    {
+        var virtualMachineExecutor = Substitute.For<IVirtualMachineIsolationExecutor>();
+        var (service, repository, executor) = CreateService(
+            virtualMachineExecutor: virtualMachineExecutor);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Preview() with { Target = VirtualMachineResourceId },
+                Actor,
+                TestContext.Current.CancellationToken,
+                IsolationTargetType.AppService));
+
+        Assert.Equal(400, error.Status);
+        await executor.DidNotReceiveWithAnyArgs()
+            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+        await virtualMachineExecutor.DidNotReceiveWithAnyArgs()
+            .ReadBaselineAsync(null!, Guid.Empty, TestContext.Current.CancellationToken);
+        await repository.DidNotReceiveWithAnyArgs()
+            .CreatePreviewAsync(null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task AppServiceToolFiltersVirtualMachinesFromInventoryCandidates()
+    {
+        var (service, repository, executor) = CreateService();
+        repository.GetLatestLookupAsync("20.10.20.30", Arg.Any<CancellationToken>())
+            .Returns(Lookup(FirstResourceId, SecondResourceId, VirtualMachineResourceId));
+
+        var result = await service.ExecuteAsync(
+            Preview(),
+            Actor,
+            TestContext.Current.CancellationToken,
+            IsolationTargetType.AppService);
+
+        Assert.Equal("needs-selection", result.Status);
+        Assert.Equal(2, result.Candidates.Length);
+        Assert.DoesNotContain(
+            result.Candidates,
+            candidate => AzureResourceId.TryValidateVirtualMachine(candidate.ResourceId));
+        await executor.DidNotReceiveWithAnyArgs()
+            .ReadBaselineAsync(null!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ResourceToolCannotReadAnotherTypeOfOperation()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            ResourceId = VirtualMachineResourceId,
+            TargetResourceType = IsolationTargetType.VirtualMachine
+        };
+        repository.GetOperationAsync(operation.OperationId, Arg.Any<CancellationToken>())
+            .Returns(operation);
+
+        var error = await Assert.ThrowsAsync<ToolInputException>(() =>
+            service.ExecuteAsync(
+                Status(operation),
+                Actor,
+                TestContext.Current.CancellationToken,
+                IsolationTargetType.AppService));
+
+        Assert.Equal(409, error.Status);
     }
 
     [Fact]
@@ -311,6 +378,17 @@ public sealed class IsolationServiceTests
             step => step.StartsWith("az network nsg delete", StringComparison.Ordinal));
         await repository.DidNotReceiveWithAnyArgs()
             .GetLatestLookupAsync(null!, CancellationToken.None);
+        repository.GetOperationAsync(stored.OperationId, Arg.Any<CancellationToken>())
+            .Returns(stored);
+
+        var approval = await service.ExecuteAsync(
+            Confirm(stored, includeConfirmation: false),
+            Actor,
+            TestContext.Current.CancellationToken,
+            IsolationTargetType.VirtualMachine);
+
+        Assert.Equal("networkInterfaces[*].properties.networkSecurityGroup.id", approval.Plan!.Field);
+        Assert.Contains("deny-all inbound/outbound NSGs", approval.Plan.ProposedValue, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -529,6 +607,40 @@ public sealed class IsolationServiceTests
             Actor,
             Arg.Is<string>(reason => reason.Contains("Duplicate request", StringComparison.Ordinal)),
             Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task QueryPassesTheSelectedResourceTypeToTheRepository()
+    {
+        var (service, repository, _) = CreateService();
+        var operation = Operation() with
+        {
+            ResourceId = VirtualMachineResourceId,
+            TargetResourceType = IsolationTargetType.VirtualMachine
+        };
+        repository.QueryOperationsAsync(
+                Actor,
+                VirtualMachineResourceId,
+                null,
+                20,
+                Arg.Any<CancellationToken>(),
+                IsolationTargetType.VirtualMachine)
+            .Returns([operation]);
+
+        var result = await service.ExecuteAsync(
+            Query(VirtualMachineResourceId),
+            Actor,
+            TestContext.Current.CancellationToken,
+            IsolationTargetType.VirtualMachine);
+
+        Assert.Single(result.Operations!);
+        await repository.Received(1).QueryOperationsAsync(
+            Actor,
+            VirtualMachineResourceId,
+            null,
+            20,
+            Arg.Any<CancellationToken>(),
+            IsolationTargetType.VirtualMachine);
     }
 
     [Fact]

@@ -279,7 +279,8 @@ assignment deployment succeeds.
 
 ## 8. Preview both targets
 
-Call the MCP `isolate` tool with each exact resource ID. Resource-ID preview reads ARM directly and
+Call the MCP `isolate_web_or_function_app` tool with each exact Web App or Function App resource ID.
+Resource-ID preview reads ARM directly and
 does not require inventory confirmation, but it is still bound to caller authorization, protected
 resources, ETag baseline, and explicit approval.
 
@@ -287,7 +288,7 @@ Web App preview:
 
 ```powershell
 $WebPreviewRequest = @{
-  name = 'isolate'
+  name = 'isolate_web_or_function_app'
   arguments = @{
     action = 'preview'
     target = $webTarget.webAppResourceId.value
@@ -302,7 +303,7 @@ Function App preview:
 
 ```powershell
 $FunctionPreviewRequest = @{
-  name = 'isolate'
+  name = 'isolate_web_or_function_app'
   arguments = @{
     action = 'preview'
     target = $functionTarget.functionAppResourceId.value
@@ -336,7 +337,7 @@ change explicitly authorizes isolation:
 
 ```json
 {
-  "name": "isolate",
+  "name": "isolate_web_or_function_app",
   "arguments": {
     "action": "confirm",
     "operationId": "<preview-operation-id>",

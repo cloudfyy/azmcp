@@ -57,7 +57,7 @@ az deployment group what-if `
 ```
 
 Review the what-if output before deploying. The template creates the NSG only; it does not attach it
-to a NIC. The approved `isolate` flow performs that association after confirmation.
+to a NIC. The approved `isolate_virtual_machine` flow performs that association after confirmation.
 
 The isolation identity's custom role needs `Microsoft.Compute/virtualMachines/read`,
 `Microsoft.Network/networkInterfaces/read/write`, and

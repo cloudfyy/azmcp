@@ -1,7 +1,7 @@
 # Azure resource isolation MCP server
 
-An HTTP-only Azure MCP control service hosted by Windows Azure App Service. The server exposes a
-single guarded `isolate` MCP tool for Web App, Function App, or Virtual Machine targets identified
+An HTTP-only Azure MCP control service hosted by Windows Azure App Service. The server exposes two
+guarded MCP tools, `isolate_web_or_function_app` and `isolate_virtual_machine`, for matching targets identified
 by inventory or resource ID. VM isolation attaches deny-all inbound and outbound NSGs to every NIC;
 see the [VM NSG and rollback guide](docs/vm-isolation.md).
 
@@ -97,6 +97,6 @@ For a local authenticated listener, the server also accepts `--urls`:
 dotnet .\.work\publish\azmcp-quar.dll --urls https://localhost:5001
 ```
 
-The only exposed MCP tool is `isolate`. It is hidden unless isolation is enabled and the caller
-has the dedicated isolation permission. Preview, approval/queue, status, and MRTR elicitation are
+Both MCP tools are hidden unless isolation is enabled and the caller has the dedicated isolation
+permission. Preview, approval/queue, status, and MRTR elicitation are
 described in [the operation contract](docs/isolation-mcp.md#mcp-calls).

@@ -84,7 +84,8 @@ server and token issuer remain `login.microsoftonline.com`.
 
 ## Verify discovery
 
-Start the HTTP server entry in VS Code and list tools. Only `isolate` should be available.
+Start the HTTP server entry in VS Code and list tools. Both `isolate_web_or_function_app` and
+`isolate_virtual_machine` should be available.
 If the caller lacks `Mcp.Tools.Isolate`, or the server is read-only or isolation-disabled, no
 tool is returned.
 
@@ -92,7 +93,7 @@ In Copilot Agent mode, first verify with a read-only prompt:
 
 ```text
 Use the azmcp-resource-quarantine MCP tools to list the available tools.
-Do not call isolate and do not change any Azure resource.
+Do not call either isolation tool and do not change any Azure resource.
 ```
 
 Then run the `preview` flow before any `confirm`:
@@ -157,7 +158,7 @@ poll; `status` and `query` display the effective expired state immediately.
 
 ## Observe the worker
 
-Call the same `isolate` tool with `action=status` and the operation ID. Polling is read-only and
+Call the same resource-specific tool with `action=status` and the operation ID. Polling is read-only and
 does not rerun the Azure write. Do not automatically retry an operation in `ManualRequired`.
 
 ## Troubleshooting
@@ -167,7 +168,7 @@ does not rerun the Azure write. Do not automatically retry an operation in `Manu
   `/.well-known/oauth-protected-resource/mcp`, then append `/.well-known/openid-configuration`
   to that value. The Azure China profile must advertise `S256`. If sign-in still fails, copy the
   full VS Code MCP error (the toast may truncate it) before retrying.
-- **MCP 403:** missing MCP base permission or dedicated isolate permission.
+- **MCP 403:** missing MCP base permission or dedicated isolation permission.
 - **MCP tool 403 from Azure:** the dedicated isolation identity lacks the organization-governed
   resource-specific role for the target type. Check the role assignment deployment in
   [organization-rbac.md](organization-rbac.md), not the caller's personal Azure RBAC.

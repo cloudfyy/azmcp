@@ -10,7 +10,7 @@
 ## 一句话定位
 
 `azmcp` 是一个面向 Azure Web App、Function App 和 Virtual Machine 的应急网络隔离控制面。调用者通过
-受 Microsoft Entra 保护的 MCP `isolate` 工具提交事件上下文；系统先生成可审计预览，
+受 Microsoft Entra 保护的 MCP 资源专用隔离工具提交事件上下文；系统先生成可审计预览，
 经显式批准后异步禁用应用公网访问，或为 VM 的所有 NIC 附加入站/出站 deny-all NSG，
 并通过 ARM 回读验证结果。
 
@@ -27,7 +27,7 @@
 
 ```mermaid
 flowchart LR
-    Caller["事件响应人员 / MCP Agent"] -->|"OAuth + MCP isolate"| Control["azmcp 控制服务"]
+    Caller["事件响应人员 / MCP Agent"] -->|"OAuth + MCP resource-specific isolation"| Control["azmcp 控制服务"]
     Scanner["Azure Automation 库存扫描"] -->|"完整库存代次"| Db[("Azure Database for PostgreSQL")]
     Control -->|"读取库存、写入操作与租约"| Db
     Control -->|"GET / PATCH / GET"| Arm["Azure Resource Manager"]

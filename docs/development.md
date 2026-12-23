@@ -1,14 +1,14 @@
 # Development guide
 
 Run all commands from the repository root. The server is an HTTP-only ASP.NET Core MCP host
-for the `isolate` tool and is intended to run on Windows Azure App Service.
+for resource-specific isolation tools and is intended to run on Windows Azure App Service.
 
 ## Project layout
 
 ```text
 src/Azmcp.Server
   Authentication     Incoming Entra checks and outgoing hosting credentials
-  Commands           MCP routing and the isolate command
+  Commands           MCP routing and isolation commands
   Hosting            ASP.NET Core HTTP host and MCP registration
   Models             Validated input and source-generated JSON contracts
   Services           Isolation orchestration, ARM, PostgreSQL, and Serilog sinks
@@ -28,7 +28,7 @@ dotnet format .\Azmcp.slnx --verify-no-changes --no-restore
 ```
 
 The MCP tests cover authenticated HTTP discovery and invocation, 401/403 responses, OAuth
-protected-resource metadata, strict isolate input validation, stale and ambiguous evidence,
+protected-resource metadata, strict resource-isolation input validation, stale and ambiguous evidence,
 protected control resources, confirmation binding, ARM drift/readback, unknown write outcomes,
 Serilog source classification, and redaction. No offline test performs an Azure or PostgreSQL
 write.
@@ -76,7 +76,7 @@ uploads the framework-dependent `azmcp-appservice` artifact.
 
 ## Isolation tool
 
-`isolate` supports:
+`isolate_web_or_function_app` and `isolate_virtual_machine` support:
 
 - `preview`: read the latest complete inventory generation, resolve candidates, read the ARM
   baseline, and persist a short-lived audit plan;
@@ -123,9 +123,9 @@ The server has only the HTTP transport:
 - health: `/health`
 - protected-resource metadata: `/.well-known/oauth-protected-resource/mcp`
 
-Callers require the base MCP scope or role plus the dedicated `isolate` scope or role. Downstream
+Callers require the base MCP scope or role plus the dedicated isolation scope or role. Downstream
 Azure and PostgreSQL operations use the App Service managed identity. OBO is not used by
-`isolate`.
+these tools.
 
 ## Validation evidence
 

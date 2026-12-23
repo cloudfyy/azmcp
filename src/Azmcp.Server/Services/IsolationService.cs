@@ -20,14 +20,15 @@ public sealed class IsolationService(
     public Task<IsolateResult> ExecuteAsync(
         IsolateOptions options,
         string actorId,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        string? requiredTargetResourceType = null) =>
         options.Action switch
         {
-            "preview" => PreviewAsync(options, actorId, cancellationToken),
-            "confirm" => ConfirmAsync(options, actorId, cancellationToken),
-            "status" => StatusAsync(options, actorId, cancellationToken),
-            "cancel" => CancelAsync(options, actorId, cancellationToken),
-            "query" => QueryAsync(options, actorId, cancellationToken),
+            "preview" => PreviewAsync(options, actorId, requiredTargetResourceType, cancellationToken),
+            "confirm" => ConfirmAsync(options, actorId, requiredTargetResourceType, cancellationToken),
+            "status" => StatusAsync(options, actorId, requiredTargetResourceType, cancellationToken),
+            "cancel" => CancelAsync(options, actorId, requiredTargetResourceType, cancellationToken),
+            "query" => QueryAsync(options, actorId, requiredTargetResourceType, cancellationToken),
             _ => throw new ToolInputException(
                 "action must be preview, confirm, status, cancel, or query.")
         };
@@ -35,6 +36,7 @@ public sealed class IsolationService(
     private async Task<IsolateResult> PreviewAsync(
         IsolateOptions options,
         string actorId,
+        string? requiredTargetResourceType,
         CancellationToken cancellationToken)
     {
         EnsureEnabled();
@@ -45,6 +47,7 @@ public sealed class IsolationService(
         if (directResourceId)
         {
             var resourceId = AzureResourceId.Normalize(options.Target!);
+            EnsureResourceType(resourceId, requiredTargetResourceType);
             if (options.SelectedResourceId is not null
                 && AzureResourceId.Normalize(options.SelectedResourceId) != resourceId)
             {
@@ -75,9 +78,18 @@ public sealed class IsolationService(
 
             inventoryGenerationId = lookup.GenerationId;
             candidates = BuildCandidates(lookup.Mappings);
+            if (requiredTargetResourceType is not null)
+            {
+                candidates = candidates
+                    .Where(candidate => MatchesResourceType(candidate.ResourceId, requiredTargetResourceType))
+                    .ToArray();
+            }
+
             if (candidates.Length == 0)
             {
-                throw new ToolInputException("No inventory candidate matched the supplied target.", 404);
+                throw new ToolInputException(
+                    "No inventory candidate of the resource type supported by this tool matched the supplied target.",
+                    404);
             }
 
             selected = SelectCandidate(candidates, options.SelectedResourceId);
@@ -365,12 +377,14 @@ public sealed class IsolationService(
     private async Task<IsolateResult> ConfirmAsync(
         IsolateOptions options,
         string actorId,
+        string? requiredTargetResourceType,
         CancellationToken cancellationToken)
     {
         EnsureEnabled();
         var operation = await GetOwnedOperationAsync(
             options.OperationId!.Value,
             actorId,
+            requiredTargetResourceType,
             cancellationToken);
 
         if (operation.Status == IsolationOperationStatus.PendingApproval)
@@ -416,6 +430,7 @@ public sealed class IsolationService(
             operation = await GetOwnedOperationAsync(
                 operation.OperationId,
                 actorId,
+                requiredTargetResourceType,
                 cancellationToken);
             if (operation.Status == IsolationOperationStatus.PendingApproval)
             {
@@ -442,6 +457,7 @@ public sealed class IsolationService(
         operation = await GetOwnedOperationAsync(
             operation.OperationId,
             actorId,
+            requiredTargetResourceType,
             cancellationToken);
         logger.LogInformation(
             "Isolation operation queued. OperationId={OperationId} TargetResourceId={TargetResourceId}",
@@ -452,12 +468,14 @@ public sealed class IsolationService(
     private async Task<IsolateResult> StatusAsync(
         IsolateOptions options,
         string actorId,
+        string? requiredTargetResourceType,
         CancellationToken cancellationToken)
     {
         EnsureEnabled();
         var operation = await GetOwnedOperationAsync(
             options.OperationId!.Value,
             actorId,
+            requiredTargetResourceType,
             cancellationToken);
         return OperationResult(operation, "status");
     }
@@ -465,12 +483,14 @@ public sealed class IsolationService(
     private async Task<IsolateResult> CancelAsync(
         IsolateOptions options,
         string actorId,
+        string? requiredTargetResourceType,
         CancellationToken cancellationToken)
     {
         EnsureEnabled();
         var operation = await GetOwnedOperationAsync(
             options.OperationId!.Value,
             actorId,
+            requiredTargetResourceType,
             cancellationToken);
         if (operation.Status == IsolationOperationStatus.Cancelled)
         {
@@ -490,6 +510,7 @@ public sealed class IsolationService(
             operation = await GetOwnedOperationAsync(
                 operation.OperationId,
                 actorId,
+                requiredTargetResourceType,
                 cancellationToken);
             if (operation.Status == IsolationOperationStatus.Cancelled)
             {
@@ -505,6 +526,7 @@ public sealed class IsolationService(
         operation = await GetOwnedOperationAsync(
             operation.OperationId,
             actorId,
+            requiredTargetResourceType,
             cancellationToken);
         logger.LogInformation(
             "Isolation operation cancelled. OperationId={OperationId} TargetResourceId={TargetResourceId}",
@@ -515,6 +537,7 @@ public sealed class IsolationService(
     private async Task<IsolateResult> QueryAsync(
         IsolateOptions options,
         string actorId,
+        string? requiredTargetResourceType,
         CancellationToken cancellationToken)
     {
         EnsureEnabled();
@@ -523,7 +546,8 @@ public sealed class IsolationService(
             options.Target!,
             options.OperationStatus,
             options.Limit ?? 20,
-            cancellationToken);
+            cancellationToken,
+            requiredTargetResourceType);
         foreach (var operation in operations)
         {
             ValidateActor(operation, actorId);
@@ -554,12 +578,14 @@ public sealed class IsolationService(
     private async Task<IsolationOperation> GetOwnedOperationAsync(
         Guid operationId,
         string actorId,
+        string? requiredTargetResourceType,
         CancellationToken cancellationToken)
     {
         var operation = await GetOperationAsync(
             operationId,
             cancellationToken);
         ValidateActor(operation, actorId);
+        EnsureOperationResourceType(operation, requiredTargetResourceType);
         return operation;
     }
 
@@ -569,8 +595,26 @@ public sealed class IsolationService(
         await repository.GetOperationAsync(operationId, cancellationToken)
         ?? throw new ToolInputException("The isolation operation does not exist.", 404);
 
-    private IsolateResult ApprovalRequiredResult(IsolationOperation operation) =>
-        new(
+    private IsolateResult ApprovalRequiredResult(IsolationOperation operation)
+    {
+        var field = Field;
+        var currentValue = operation.PublicNetworkAccessBefore;
+        var proposedValue = ProposedValue;
+        if (operation.TargetResourceType == IsolationTargetType.VirtualMachine)
+        {
+            var baseline = operation.BaselineStateJson is null
+                ? throw new InvalidOperationException("VM isolation operation has no persisted baseline.")
+                : JsonSerializer.Deserialize(
+                    operation.BaselineStateJson,
+                    AzmcpJsonContext.Default.VirtualMachineBaseline)
+                    ?? throw new InvalidOperationException("VM isolation baseline could not be deserialized.");
+            var nicCount = baseline.NetworkInterfaces.Length;
+            field = "networkInterfaces[*].properties.networkSecurityGroup.id";
+            currentValue = $"Preserve original NSG association on all {nicCount} NIC(s)";
+            proposedValue = $"Attach deny-all inbound/outbound NSGs to all {nicCount} NIC(s)";
+        }
+
+        return new(
             "confirm",
             "ApprovalRequired",
             operation.OperationId,
@@ -583,9 +627,9 @@ public sealed class IsolationService(
                 operation.Target,
                 operation.Ticket,
                 operation.ResourceId,
-                Field,
-                operation.PublicNetworkAccessBefore,
-                ProposedValue,
+                field,
+                currentValue,
+                proposedValue,
                 operation.BaselineHash,
                 operation.PlanDigest,
                 operation.ExpiresAt,
@@ -593,6 +637,7 @@ public sealed class IsolationService(
             $"Confirm with: {ExpectedConfirmation(operation)}",
             operation.ManualRollbackSteps,
             AttemptCount: operation.AttemptCount);
+    }
 
     private IsolateResult OperationResult(IsolationOperation operation, string action) =>
         OperationResult(operation, action, DateTimeOffset.UtcNow);
@@ -682,6 +727,38 @@ public sealed class IsolationService(
         }
     }
 
+    private static void EnsureResourceType(string resourceId, string? requiredTargetResourceType)
+    {
+        if (requiredTargetResourceType is not null
+            && !MatchesResourceType(resourceId, requiredTargetResourceType))
+        {
+            throw new ToolInputException(
+                "The resource ID is not supported by this isolation tool.",
+                400);
+        }
+    }
+
+    private static bool MatchesResourceType(string resourceId, string targetResourceType) =>
+        targetResourceType switch
+        {
+            IsolationTargetType.AppService => AzureResourceId.TryValidateWebSite(resourceId),
+            IsolationTargetType.VirtualMachine => AzureResourceId.TryValidateVirtualMachine(resourceId),
+            _ => false
+        };
+
+    private static void EnsureOperationResourceType(
+        IsolationOperation operation,
+        string? requiredTargetResourceType)
+    {
+        if (requiredTargetResourceType is not null
+            && operation.TargetResourceType != requiredTargetResourceType)
+        {
+            throw new ToolInputException(
+                "The operation belongs to a different resource-specific isolation tool.",
+                409);
+        }
+    }
+
     private IsolationCandidate[] BuildCandidates(IReadOnlyList<InventoryMapping> mappings) =>
         mappings
             .GroupBy(mapping => AzureResourceId.Normalize(mapping.ResourceId), StringComparer.Ordinal)
@@ -758,7 +835,7 @@ public sealed class IsolationService(
     {
         if (!settings.Enabled)
         {
-            throw new ToolInputException("isolate is not enabled on this server.", 503);
+            throw new ToolInputException("Resource isolation is not enabled on this server.", 503);
         }
     }
 }

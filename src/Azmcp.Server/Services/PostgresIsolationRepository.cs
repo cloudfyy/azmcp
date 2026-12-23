@@ -162,7 +162,8 @@ public sealed class PostgresIsolationRepository(
         string target,
         string? operationStatus,
         int limit,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? targetResourceType = null)
     {
         await using var connection = await connectionFactory.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
@@ -183,6 +184,7 @@ public sealed class PostgresIsolationRepository(
                         ELSE status
                        END = @operationStatus
                   )
+              AND (@targetResourceType IS NULL OR target_resource_type = @targetResourceType)
             ORDER BY created_at DESC, operation_id DESC
             LIMIT @limit
             """;
@@ -192,6 +194,10 @@ public sealed class PostgresIsolationRepository(
             "operationStatus",
             NpgsqlDbType.Text,
             (object?)operationStatus ?? DBNull.Value);
+        command.Parameters.AddWithValue(
+            "targetResourceType",
+            NpgsqlDbType.Text,
+            (object?)targetResourceType ?? DBNull.Value);
         command.Parameters.AddWithValue("limit", limit);
         var operations = new List<IsolationOperation>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
