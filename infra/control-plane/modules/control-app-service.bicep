@@ -3,6 +3,7 @@ targetScope = 'resourceGroup'
 param location string
 param workloadName string
 param environmentName string
+param mcpWebAppName string
 param appServicePlanSku string
 param enableVnetIntegration bool
 param vnetResourceId string
@@ -22,7 +23,12 @@ param logAnalyticsWorkspaceResourceId string
 
 var suffix = toLower(take(uniqueString(resourceGroup().id, workloadName, environmentName, 'control-app'), 10))
 var appServicePlanName = take('asp-${workloadName}-${environmentName}-${suffix}', 40)
-var webAppName = take('app-${workloadName}-${environmentName}-${suffix}', 60)
+var generatedWebAppName = take('app-${workloadName}-${environmentName}-${suffix}', 60)
+var webAppName = empty(mcpWebAppName)
+  ? generatedWebAppName
+  : length(mcpWebAppName) >= 2 && length(mcpWebAppName) <= 60
+      ? mcpWebAppName
+      : fail('mcpWebAppName must contain 2 to 60 characters.')
 var resolvedPostgresPrincipalName = empty(postgresPrincipalName) ? webAppName : postgresPrincipalName
 var allProtectedResourceIds = concat(protectedResourceIds, [
   webApp.id
@@ -39,14 +45,14 @@ var notificationRecipientSettings = toObject(
 )
 var validatedVnetResourceId = enableVnetIntegration
   ? empty(vnetResourceId)
-      ? fail('vnetResourceId is required when control plane VNet integration is enabled.')
+      ? fail('vnetResourceId is required when MCP Web App VNet integration is enabled.')
       : !contains(toLower(vnetResourceId), '/providers/microsoft.network/virtualnetworks/')
           ? fail('vnetResourceId must reference a Microsoft.Network/virtualNetworks resource.')
           : vnetResourceId
   : ''
 var validatedSubnetResourceId = enableVnetIntegration
   ? empty(subnetResourceId)
-      ? fail('subnetResourceId is required when control plane VNet integration is enabled.')
+      ? fail('subnetResourceId is required when MCP Web App VNet integration is enabled.')
       : !startsWith(toLower(subnetResourceId), '${toLower(validatedVnetResourceId)}/subnets/')
           ? fail('subnetResourceId must identify a subnet in vnetResourceId.')
           : subnetResourceId

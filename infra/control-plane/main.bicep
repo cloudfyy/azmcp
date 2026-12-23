@@ -20,6 +20,9 @@ param workloadName string = 'azmcp'
 ])
 param environmentName string = 'test'
 
+@description('Optional MCP Web App name. Blank uses the generated workload and environment name.')
+param mcpWebAppName string = ''
+
 @description('Windows App Service Plan SKU for the MCP control service.')
 @allowed([
   'B1'
@@ -89,6 +92,9 @@ param postgresStorageTier string = 'P4'
 @maxValue(35)
 param postgresBackupRetentionDays int = 7
 
+@description('Manage the PostgreSQL firewall rule that allows connections from Azure services.')
+param enablePostgresAllowAzureServices bool = true
+
 @description('Microsoft Entra administrator object ID for PostgreSQL.')
 param postgresEntraAdministratorObjectId string
 
@@ -102,15 +108,6 @@ param postgresEntraAdministratorPrincipalName string
   'ServicePrincipal'
 ])
 param postgresEntraAdministratorPrincipalType string = 'User'
-
-@description('PostgreSQL custom client firewall rule name.')
-param postgresClientFirewallRuleName string = 'ip2'
-
-@description('Start address of the approved PostgreSQL client firewall range.')
-param postgresClientFirewallStartAddress string
-
-@description('End address of the approved PostgreSQL client firewall range.')
-param postgresClientFirewallEndAddress string
 
 @description('Use an existing Automation Account. When true, existAutomationAccountId is required and newAutoamtionAccountName must be empty.')
 param userExistsAutomationAccount bool = false
@@ -178,14 +175,14 @@ param scannerScheduleFrequency string = 'Day'
 @maxValue(744)
 param scannerScheduleInterval int = 1
 
-@description('Enable regional VNet integration for the control-plane Web App.')
-param enableControlAppVnetIntegration bool = false
+@description('Enable regional VNet integration for the MCP Web App.')
+param enableMcpAppVnetIntegration bool = false
 
-@description('Existing VNet resource ID. Required when control-plane VNet integration is enabled.')
-param controlAppVnetResourceId string = ''
+@description('Existing VNet resource ID. Required when MCP Web App VNet integration is enabled.')
+param mcpAppVnetResourceId string = ''
 
-@description('Existing delegated subnet resource ID. Required when control-plane VNet integration is enabled.')
-param controlAppSubnetResourceId string = ''
+@description('Existing delegated subnet resource ID. Required when MCP Web App VNet integration is enabled.')
+param mcpAppSubnetResourceId string = ''
 
 var normalizedExistAutomationAccountId = toLower(existAutomationAccountId)
 var hasAutomationAccountSubscriptionSegment = startsWith(normalizedExistAutomationAccountId, '/subscriptions/')
@@ -236,12 +233,6 @@ var validatedPostgresEntraAdministratorObjectId = length(postgresEntraAdministra
 var validatedPostgresEntraAdministratorPrincipalName = length(postgresEntraAdministratorPrincipalName) >= 3
   ? postgresEntraAdministratorPrincipalName
   : fail('postgresEntraAdministratorPrincipalName must contain at least 3 characters.')
-var validatedPostgresClientFirewallStartAddress = length(postgresClientFirewallStartAddress) >= 7
-  ? postgresClientFirewallStartAddress
-  : fail('postgresClientFirewallStartAddress must be a valid client firewall address.')
-var validatedPostgresClientFirewallEndAddress = length(postgresClientFirewallEndAddress) >= 7
-  ? postgresClientFirewallEndAddress
-  : fail('postgresClientFirewallEndAddress must be a valid client firewall address.')
 var validatedScanSubscriptionIds = enableScannerSchedule && empty(scanSubscriptionIds)
   ? fail('scanSubscriptionIds must contain at least one subscription ID when the scanner schedule is enabled.')
   : scanSubscriptionIds
@@ -268,14 +259,12 @@ module postgresql './modules/postgresql.bicep' = {
     storageIops: postgresStorageIops
     storageTier: postgresStorageTier
     backupRetentionDays: postgresBackupRetentionDays
+    enableAllowAzureServices: enablePostgresAllowAzureServices
     tenantId: validatedTenantId
     entraAdministratorObjectId: validatedPostgresEntraAdministratorObjectId
     entraAdministratorPrincipalName: validatedPostgresEntraAdministratorPrincipalName
     entraAdministratorPrincipalType: postgresEntraAdministratorPrincipalType
     databaseName: postgresDatabaseName
-    clientFirewallRuleName: postgresClientFirewallRuleName
-    clientFirewallStartAddress: validatedPostgresClientFirewallStartAddress
-    clientFirewallEndAddress: validatedPostgresClientFirewallEndAddress
   }
 }
 
@@ -286,10 +275,11 @@ module controlApp './modules/control-app-service.bicep' = {
     location: location
     workloadName: workloadName
     environmentName: environmentName
+    mcpWebAppName: mcpWebAppName
     appServicePlanSku: appServicePlanSku
-    enableVnetIntegration: enableControlAppVnetIntegration
-    vnetResourceId: controlAppVnetResourceId
-    subnetResourceId: controlAppSubnetResourceId
+    enableVnetIntegration: enableMcpAppVnetIntegration
+    vnetResourceId: mcpAppVnetResourceId
+    subnetResourceId: mcpAppSubnetResourceId
     tenantId: validatedTenantId
     mcpServerClientId: validatedMcpServerClientId
     postgresHost: postgresql.outputs.fullyQualifiedDomainName

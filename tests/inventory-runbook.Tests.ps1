@@ -79,6 +79,24 @@ try {
         }
     }
 
+    $postgresDeployment = @(
+        $compiledTemplate.resources | Where-Object { $_.name -eq 'azmcp-postgresql' }
+    )[0]
+    $allowAzureServicesRule = @(
+        $postgresDeployment.properties.template.resources |
+            Where-Object {
+                $_.type -eq
+                    'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules' -and
+                $_.name -eq "[format('{0}/{1}', parameters('serverName'), 'allow-azure-services')]"
+            }
+    )[0]
+    if (
+        $null -eq $allowAzureServicesRule -or
+        [string] $allowAzureServicesRule.condition -cne "[parameters('enableAllowAzureServices')]"
+    ) {
+        throw 'The PostgreSQL Azure-services firewall rule is not controlled by its enablement switch.'
+    }
+
     $controlAppDeployment = @(
         $compiledTemplate.resources | Where-Object { $_.name -eq 'azmcp-control-app-service' }
     )[0]
@@ -93,12 +111,19 @@ try {
     ) {
         throw 'The control Web App VNet integration is not controlled by the enablement switch.'
     }
+    if (
+        [string] $webApp.name -cne "[variables('webAppName')]" -or
+        [string] $controlAppDeployment.properties.template.variables.webAppName -notlike
+            "*parameters('mcpWebAppName')*"
+    ) {
+        throw 'The MCP Web App name is not controlled by mcpWebAppName.'
+    }
 
     $vnetValidation = [string] $controlAppDeployment.properties.template.variables.validatedVnetResourceId
     $subnetValidation = [string] $controlAppDeployment.properties.template.variables.validatedSubnetResourceId
     foreach ($requiredValidation in @(
-            'vnetResourceId is required when control plane VNet integration is enabled.',
-            'subnetResourceId is required when control plane VNet integration is enabled.',
+            'vnetResourceId is required when MCP Web App VNet integration is enabled.',
+            'subnetResourceId is required when MCP Web App VNet integration is enabled.',
             'subnetResourceId must identify a subnet in vnetResourceId.'
         )) {
         if (

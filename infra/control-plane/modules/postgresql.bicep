@@ -58,6 +58,9 @@ param storageTier string
 @maxValue(35)
 param backupRetentionDays int
 
+@description('Create the PostgreSQL firewall rule that allows connections from Azure services.')
+param enableAllowAzureServices bool
+
 @description('Microsoft Entra tenant ID for PostgreSQL authentication.')
 param tenantId string
 
@@ -77,15 +80,6 @@ param entraAdministratorPrincipalType string
 
 @description('User database used by the control plane.')
 param databaseName string
-
-@description('Custom client firewall rule name.')
-param clientFirewallRuleName string
-
-@description('Start address of the approved client firewall range.')
-param clientFirewallStartAddress string
-
-@description('End address of the approved client firewall range.')
-param clientFirewallEndAddress string
 
 resource postgresServer 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
   name: serverName
@@ -154,21 +148,12 @@ resource inventoryDatabase 'Microsoft.DBforPostgreSQL/flexibleServers/databases@
   }
 }
 
-resource allowAzureServices 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = {
+resource allowAzureServices 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = if (enableAllowAzureServices) {
   parent: postgresServer
   name: 'allow-azure-services'
   properties: {
     startIpAddress: '0.0.0.0'
     endIpAddress: '0.0.0.0'
-  }
-}
-
-resource clientFirewallRule 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = {
-  parent: postgresServer
-  name: clientFirewallRuleName
-  properties: {
-    startIpAddress: clientFirewallStartAddress
-    endIpAddress: clientFirewallEndAddress
   }
 }
 

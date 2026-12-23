@@ -85,7 +85,7 @@ named by `$PostgresDatabaseName`, paste the same initialization SQL again becaus
 settings do not survive a database/connection switch.
 
 In the Bicep template, `postgresPrincipalName` defaults to an empty string. The resolved value is
-the generated Web App name:
+the final Web App name, whether generated or explicitly set with `mcpWebAppName`:
 
 ```text
 resolvedPostgresPrincipalName = empty(postgresPrincipalName)

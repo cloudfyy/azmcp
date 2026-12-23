@@ -17,8 +17,6 @@ $TenantId = '<tenant-id>'
 $ControlPlaneDeploymentName = 'azmcp-control-plane'
 $PostgresAdminObjectId = '<postgres-entra-admin-object-id>'
 $PostgresAdminPrincipalName = '<postgres-entra-admin-principal-name>'
-$PostgresClientFirewallStart = '<client-firewall-start-ip>'
-$PostgresClientFirewallEnd = '<client-firewall-end-ip>'
 $McpServerClientId = '<server-application-client-id>'
 $PublishPath = '.\.work\publish'
 $ZipPath = '.\.work\azmcp-appservice.zip'
@@ -31,8 +29,8 @@ az account set --subscription $SubscriptionId
 Fill these values into the corresponding empty entries in
 [`main.bicepparam`](../infra/control-plane/main.bicepparam), or provide them as explicit
 `--parameters` overrides during deployment. The `mcpServerClientId` comes from the server Entra
-application, while the PostgreSQL values identify the selected Entra administrator and approved
-client firewall range.
+application, while the PostgreSQL values identify the selected Entra administrator. Configure
+client IP firewall rules manually after deployment.
 
 Keep this PowerShell session open. Later sections use variables derived from the deployed control
 plane outputs.
@@ -45,8 +43,8 @@ plane outputs.
 - the `/health` health check;
 - disabled FTP and SCM basic publishing credentials;
 - optional regional VNet integration to an existing delegated subnet;
-- the PostgreSQL Flexible Server, configured application database, Microsoft Entra administrator, and
-  firewall rules using the existing server configuration;
+- the PostgreSQL Flexible Server, configured application database, Microsoft Entra administrator,
+  and optional `0.0.0.0` Azure-services firewall rule;
 - all MCP, Entra, PostgreSQL, isolation, and optional notification app settings;
 - optional Web App diagnostics to an existing Log Analytics workspace;
 - no App Service isolation role definition or target role assignments; those are governed
@@ -55,6 +53,12 @@ plane outputs.
   settings, plus the PowerShell 7.6 runtime environment, inventory Scanner Runbook shell, and
   optional recurring schedule;
 - Reader role assignments for the Automation identity on each configured scan subscription.
+
+Set `mcpWebAppName` when the MCP Web App needs an exact Azure name. Leave it empty
+to generate a name from `workloadName`, `environmentName`, the resource group, and a stable suffix.
+An explicitly supplied name must contain 2 to 60 characters and must be globally available in the
+selected Azure cloud. If `postgresPrincipalName` is also empty, the deployment uses the final
+Web App name as the PostgreSQL Entra role name.
 
 The template manages the PostgreSQL server named in
 [`main.bicepparam`](../infra/control-plane/main.bicepparam). For Automation, choose one mode:
@@ -78,9 +82,9 @@ resource ID directly.
 Regional VNet integration is disabled by default. To enable it, set all three parameters together:
 
 ```bicep
-param enableControlAppVnetIntegration = true
-param controlAppVnetResourceId = '/subscriptions/<subscription-id>/resourceGroups/<network-rg>/providers/Microsoft.Network/virtualNetworks/<vnet-name>'
-param controlAppSubnetResourceId = '/subscriptions/<subscription-id>/resourceGroups/<network-rg>/providers/Microsoft.Network/virtualNetworks/<vnet-name>/subnets/<subnet-name>'
+param enableMcpAppVnetIntegration = true
+param mcpAppVnetResourceId = '/subscriptions/<subscription-id>/resourceGroups/<network-rg>/providers/Microsoft.Network/virtualNetworks/<vnet-name>'
+param mcpAppSubnetResourceId = '/subscriptions/<subscription-id>/resourceGroups/<network-rg>/providers/Microsoft.Network/virtualNetworks/<vnet-name>/subnets/<subnet-name>'
 ```
 
 The subnet must already be prepared for App Service regional VNet integration. The template fails
@@ -93,9 +97,14 @@ seven-day retention, system-managed encryption, and Microsoft Entra-only authent
 
 ## PostgreSQL SQL is not deployed by Bicep
 
-Bicep reconciles the PostgreSQL server, application database, Entra administrator, and firewall
-rules, but it does not execute PostgreSQL schema/data scripts. Apply the repository's SQL
-migrations separately as a PostgreSQL administrator, then create the Entra principal and grants.
+Bicep reconciles the PostgreSQL server, application database, Entra administrator, and the
+`allow-azure-services` rule when `enablePostgresAllowAzureServices=true` (the default). The
+`0.0.0.0` rule is explicitly created by this template, not an implicit PostgreSQL default. Set the
+switch to `false` to avoid creating it; remove an existing rule manually because incremental
+redeployment does not delete resources omitted from the template. Add client-specific PostgreSQL
+firewall rules manually. Bicep does not execute PostgreSQL schema/data scripts. Apply the
+repository's SQL migrations separately as a PostgreSQL administrator, then create the Entra
+principal and grants.
 
 ## Before deployment
 

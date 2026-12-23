@@ -4,13 +4,14 @@ param location = 'chinanorth3'
 param resourceGroupName = ''
 param workloadName = 'azmcp'
 param environmentName = 'test' // dev, test, prod
+param mcpWebAppName = ''
 param appServicePlanSku = 'B1'
-param enableControlAppVnetIntegration = false
-param controlAppVnetResourceId = ''
-param controlAppSubnetResourceId = ''
+param enableMcpAppVnetIntegration = false
+param mcpAppVnetResourceId = ''
+param mcpAppSubnetResourceId = ''
 
 param tenantId = ''
-param mcpServerClientId = ''
+param mcpServerClientId = '' // Client ID of the MCP server managed identity or service principal.
 
 param postgresServerName = ''
 param postgresVersion = '16'
@@ -20,15 +21,12 @@ param postgresStorageSizeGb = 32
 param postgresStorageIops = 120
 param postgresStorageTier = 'P4'
 param postgresBackupRetentionDays = 35
+param enablePostgresAllowAzureServices = true
 param postgresEntraAdministratorObjectId = ''
 param postgresEntraAdministratorPrincipalName = ''
 param postgresEntraAdministratorPrincipalType = 'User'
 param postgresDatabaseName = 'inventory'
-param postgresPrincipalName = ''
-param postgresClientFirewallRuleName = 'ip2'
-param postgresClientFirewallStartAddress = ''
-param postgresClientFirewallEndAddress = ''
-
+param postgresPrincipalName = '' // PostgreSQL Entra role/principal name for the MCP Web App; blank uses the final Web App name.
 param isolationEnabled = true
 param isolationWorkerEnabled = true
 param additionalProtectedResourceIds = []
@@ -40,7 +38,7 @@ param notificationRecipientAddresses = []
 param logAnalyticsWorkspaceResourceId = ''
 
 param userExistsAutomationAccount = false
-param newAutoamtionAccountName = ''
+param newAutoamtionAccountName = '' // Name of the new automation account to create if userExistsAutomationAccount is false.
 param existAutomationAccountId = ''
 
 param scanSubscriptionIds = []
