@@ -5,6 +5,9 @@
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Azmcp.Core\Azmcp.Core.csproj" />
+    <ProjectReference Include="..\Azmcp.Azure\Azmcp.Azure.csproj" />
+    <ProjectReference Include="..\Azmcp.Persistence\Azmcp.Persistence.csproj" />
     <PackageReference Include="Azure.Identity" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" />

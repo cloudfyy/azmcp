@@ -141,6 +141,31 @@ public sealed class IsolateCommandTests
     }
 
     [Fact]
+    public async Task ArmThrottleReturnsRetryableStatusAndSafeDelayHint()
+    {
+        var service = Substitute.For<IIsolationService>();
+        service.ExecuteAsync(
+                Arg.Any<IsolateOptions>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>(),
+                Arg.Any<string?>())
+            .ThrowsAsync(new ArmRequestException(429, "sensitive operation", TimeSpan.FromSeconds(12)));
+        var caller = Substitute.For<IIsolationCallerContext>();
+        caller.HasIsolationPermission().Returns(true);
+        caller.GetRequiredCallerId().Returns("tenant:caller");
+
+        var result = await CreateCommand(service, caller).ExecuteAsync(
+            Request("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42"}"""),
+            TestContext.Current.CancellationToken);
+
+        var text = Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
+        Assert.True(result.IsError);
+        Assert.Contains("\"status\":429", text, StringComparison.Ordinal);
+        Assert.Contains("12 seconds", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("sensitive", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ToolDefinitionDocumentsTaskManagementActions()
     {
         var tool = IsolateCommand.CreateToolDefinition(IsolationTargetType.AppService);

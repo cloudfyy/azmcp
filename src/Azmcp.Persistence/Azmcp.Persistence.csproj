@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Azmcp.Core\Azmcp.Core.csproj" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Serilog" />
+    <InternalsVisibleTo Include="Azmcp.Server.Tests" />
+  </ItemGroup>
+</Project>

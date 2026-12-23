@@ -167,7 +167,10 @@ public sealed class VirtualMachineIsolationExecutorTests
             TimeSpan.FromHours(1),
             TimeSpan.FromMinutes(10),
             ["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control"]);
-        return new(provider, factory, cloud, settings);
+        return new(new ArmResourceClient(
+            new AzureAccessTokenProvider(provider),
+            factory,
+            cloud), settings);
     }
 
     private static string VirtualMachineJson() => JsonSerializer.Serialize(new

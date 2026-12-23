@@ -524,6 +524,11 @@ public sealed class IsolateCommand(
         exception switch
         {
             ToolInputException input => new(input.Status, input.Message),
+            ArmRequestException { Status: 429 } arm => new(
+                429,
+                arm.RetryAfter is { } retryAfter
+                    ? $"Azure throttled the ARM request. Retry after at least {retryAfter.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} seconds."
+                    : "Azure throttled the ARM request. Retry later with backoff."),
             ArmRequestException arm => new(
                 arm.Status switch
                 {

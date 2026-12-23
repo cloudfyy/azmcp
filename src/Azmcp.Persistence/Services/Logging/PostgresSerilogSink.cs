@@ -76,7 +76,9 @@ public sealed class PostgresSerilogSink(
             return "graph-mail";
         }
 
-        if (sourceContext.Contains(".Services.AppServiceIsolationExecutor", StringComparison.Ordinal))
+        if (sourceContext.Contains(".Services.AppServiceIsolationExecutor", StringComparison.Ordinal)
+            || sourceContext.Contains(".Services.VirtualMachineIsolationExecutor", StringComparison.Ordinal)
+            || sourceContext.Contains(".Services.ArmResourceClient", StringComparison.Ordinal))
         {
             return "azure-arm";
         }

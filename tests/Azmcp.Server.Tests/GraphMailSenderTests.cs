@@ -38,7 +38,10 @@ public sealed class GraphMailSenderTests
                 ["AzureAuth:Cloud"] = "AzureChina"
             })
             .Build());
-        var mailSender = new GraphMailSender(credentials, factory, cloud);
+        var mailSender = new GraphMailSender(
+            new NotificationAccessTokenProvider(credentials),
+            factory,
+            cloud);
 
         await mailSender.SendAsync(
             Notification(),
@@ -87,7 +90,10 @@ public sealed class GraphMailSenderTests
                 ["AzureAuth:Cloud"] = "AzureChina"
             })
             .Build());
-        var mailSender = new GraphMailSender(credentials, factory, cloud);
+        var mailSender = new GraphMailSender(
+            new NotificationAccessTokenProvider(credentials),
+            factory,
+            cloud);
 
         var error = await Assert.ThrowsAsync<GraphMailRequestException>(() =>
             mailSender.SendAsync(

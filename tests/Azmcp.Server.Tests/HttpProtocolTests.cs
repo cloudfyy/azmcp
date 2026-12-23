@@ -9,6 +9,7 @@ using Azmcp.Server.Commands;
 using Azmcp.Server.Hosting;
 using Azmcp.Server.Models;
 using Azmcp.Server.Services;
+using Azmcp.Server.Services.Logging;
 using Azmcp.Server.Services.Notifications;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
@@ -103,6 +104,37 @@ public sealed class HttpProtocolTests()
         Assert.True(factory.CreateLogger<IsolateCommand>().IsEnabled(LogLevel.Information));
         Assert.False(factory.CreateLogger("Other").IsEnabled(LogLevel.Information));
         Assert.True(factory.CreateLogger("Other").IsEnabled(LogLevel.Warning));
+    }
+
+    [Fact]
+    public async Task CoreServiceGraphResolvesWithoutCircularDependencies()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Entra:TenantId"] = AuthenticationTests.Tenant,
+            ["Entra:ClientId"] = AuthenticationTests.Client,
+            ["AzureAuth:Strategy"] = "HostingEnvironmentIdentity",
+            ["Mcp:Resource"] = "http://localhost/mcp"
+        });
+        ServerHost.AddHttpServices(builder, new(null, false));
+        await using var app = builder.Build();
+
+        var services = app.Services;
+        Assert.NotNull(services.GetRequiredService<IAzureTokenCredentialProvider>());
+        Assert.NotNull(services.GetRequiredService<IAzureAccessTokenProvider>());
+        Assert.NotNull(services.GetRequiredService<INotificationTokenCredentialProvider>());
+        Assert.NotNull(services.GetRequiredService<INotificationAccessTokenProvider>());
+        Assert.NotNull(services.GetRequiredService<IArmResourceClient>());
+        Assert.NotNull(services.GetRequiredService<IAppServiceIsolationExecutor>());
+        Assert.NotNull(services.GetRequiredService<IVirtualMachineIsolationExecutor>());
+        Assert.NotNull(services.GetRequiredService<IIsolationService>());
+        Assert.NotNull(services.GetRequiredService<IIsolationOperationProcessor>());
+        Assert.NotNull(services.GetRequiredService<IGraphMailSender>());
+        Assert.NotNull(services.GetRequiredService<IIsolationNotificationRepository>());
+        Assert.NotNull(services.GetRequiredService<NotificationOperationProcessor>());
+        Assert.NotNull(services.GetRequiredService<PostgresConnectionFactory>());
+        Assert.NotNull(services.GetRequiredService<IPostgresLogWriter>());
     }
 
     [Fact]

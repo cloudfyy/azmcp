@@ -203,6 +203,45 @@ public sealed class AppServiceIsolationExecutorTests
     }
 
     [Fact]
+    public async Task DisableRejectsInvalidEtagBeforeSendingPatch()
+    {
+        var sent = false;
+        using var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            sent = true;
+            return Task.FromResult(Response(HttpStatusCode.OK, "{}"));
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            executor.DisablePublicNetworkAsync(
+                ResourceId,
+                "invalid-etag",
+                TestContext.Current.CancellationToken));
+        Assert.False(sent);
+    }
+
+    [Fact]
+    public async Task ReadRejectsNonWebSiteResourceIdBeforeSendingRequest()
+    {
+        var sent = false;
+        using var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            sent = true;
+            return Task.FromResult(Response(HttpStatusCode.OK, "{}"));
+        });
+        using var client = new HttpClient(handler);
+        var executor = CreateExecutor(client);
+        const string invalidResourceId =
+            "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Compute/virtualMachines/vm-test";
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            executor.ReadBaselineAsync(invalidResourceId, TestContext.Current.CancellationToken));
+        Assert.False(sent);
+    }
+
+    [Fact]
     public async Task DisableRejectsProtectedResourceBeforeSendingPatch()
     {
         var sent = false;
@@ -250,7 +289,10 @@ public sealed class AppServiceIsolationExecutorTests
             TimeSpan.FromHours(1),
             TimeSpan.FromMinutes(10),
             protectedResourceIds ?? ["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control"]);
-        return new(provider, factory, cloud, settings);
+        return new(new ArmResourceClient(
+            new AzureAccessTokenProvider(provider),
+            factory,
+            cloud), settings);
     }
 
     private static HttpResponseMessage Response(HttpStatusCode status, string json) =>

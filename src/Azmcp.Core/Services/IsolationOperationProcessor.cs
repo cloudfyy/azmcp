@@ -564,7 +564,16 @@ public sealed class IsolationOperationProcessor(
             return;
         }
 
-        var nextAttemptAt = DateTimeOffset.UtcNow.AddSeconds(CalculateRetryDelaySeconds(operation.AttemptCount));
+        var retryDelay = CalculateRetryDelay(operation.AttemptCount);
+        if (exception is ArmRequestException { RetryAfter: { } retryAfter }
+            && retryAfter > retryDelay)
+        {
+            retryDelay = retryAfter;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var maxDelay = DateTimeOffset.MaxValue - now;
+        var nextAttemptAt = now.Add(retryDelay > maxDelay ? maxDelay : retryDelay);
         if (!await repository.RequeueAsync(
                 operation.OperationId,
                 operation.LeaseOwner!,
@@ -607,11 +616,14 @@ public sealed class IsolationOperationProcessor(
             operation.OperationId, status);
     }
 
-    private int CalculateRetryDelaySeconds(int attemptCount)
+    private TimeSpan CalculateRetryDelay(int attemptCount)
     {
         var exponent = Math.Max(0, Math.Min(10, attemptCount - 1));
-        var delay = settings.WorkerRetryBaseSeconds * Math.Pow(2, exponent);
-        return (int)Math.Min(settings.WorkerRetryMaxSeconds, delay);
+        var maxDelaySeconds = Math.Min(
+            settings.WorkerRetryMaxSeconds,
+            settings.WorkerRetryBaseSeconds * Math.Pow(2, exponent));
+        var jitteredDelaySeconds = maxDelaySeconds * (0.8 + Random.Shared.NextDouble() * 0.2);
+        return TimeSpan.FromSeconds(jitteredDelaySeconds);
     }
 
     private static bool IsTransient(Exception exception) =>

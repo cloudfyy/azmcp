@@ -2,16 +2,12 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Azmcp.Server.Authentication;
 using Azmcp.Server.Models;
-using Azure.Core;
 
 namespace Azmcp.Server.Services;
 
 public sealed class VirtualMachineIsolationExecutor(
-    IAzureTokenCredentialProvider credentialProvider,
-    IHttpClientFactory httpClientFactory,
-    AzureCloudSettings cloud,
+    IArmResourceClient armClient,
     IsolationSettings settings) : IVirtualMachineIsolationExecutor
 {
     private const string InboundRuleName = "DenyAllInbound";
@@ -27,14 +23,14 @@ public sealed class VirtualMachineIsolationExecutor(
             throw new InvalidOperationException("The Virtual Machine resource ID is invalid.");
         }
 
-        using var vmResponse = await SendAsync(
+        using var vmResponse = await armClient.SendAsync(
             HttpMethod.Get,
             resourceId,
             settings.ComputeArmApiVersion,
+            "read Virtual Machine network profile",
             null,
             null,
             cancellationToken);
-        await EnsureSuccessAsync(vmResponse, "read Virtual Machine network profile");
         await using var vmStream = await vmResponse.Content.ReadAsStreamAsync(cancellationToken);
         using var vmDocument = await JsonDocument.ParseAsync(vmStream, cancellationToken: cancellationToken);
         var root = vmDocument.RootElement;
@@ -125,14 +121,14 @@ public sealed class VirtualMachineIsolationExecutor(
                     networkSecurityGroup = new { id = nic.IsolationNetworkSecurityGroupId }
                 }
             });
-            using var response = await SendAsync(
+            using var response = await armClient.SendAsync(
                 HttpMethod.Patch,
                 nic.ResourceId,
                 settings.NetworkArmApiVersion,
+                "associate isolation NSG with NIC",
                 body,
                 etag,
                 cancellationToken);
-            await EnsureSuccessAsync(response, "associate isolation NSG with NIC");
         }
     }
 
@@ -213,28 +209,28 @@ public sealed class VirtualMachineIsolationExecutor(
                 }
             }
         });
-        using var response = await SendAsync(
+        using var response = await armClient.SendAsync(
             HttpMethod.Put,
             nic.IsolationNetworkSecurityGroupId,
             settings.NetworkArmApiVersion,
+            "create deny-all NSG",
             body,
             null,
             cancellationToken);
-        await EnsureSuccessAsync(response, "create deny-all NSG");
     }
 
     private async Task<bool> HasDenyAllRulesAsync(
         VirtualMachineNicBaseline nic,
         CancellationToken cancellationToken)
     {
-        using var response = await SendAsync(
+        using var response = await armClient.SendAsync(
             HttpMethod.Get,
             nic.IsolationNetworkSecurityGroupId,
             settings.NetworkArmApiVersion,
+            "verify isolation NSG",
             null,
             null,
             cancellationToken);
-        await EnsureSuccessAsync(response, "verify isolation NSG");
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
         var root = document.RootElement;
@@ -262,14 +258,14 @@ public sealed class VirtualMachineIsolationExecutor(
         string resourceId,
         CancellationToken cancellationToken)
     {
-        using var response = await SendAsync(
+        using var response = await armClient.SendAsync(
             HttpMethod.Get,
             resourceId,
             settings.ComputeArmApiVersion,
+            "read Virtual Machine network profile",
             null,
             null,
             cancellationToken);
-        await EnsureSuccessAsync(response, "read Virtual Machine network profile");
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
         var root = document.RootElement;
@@ -301,14 +297,14 @@ public sealed class VirtualMachineIsolationExecutor(
         string resourceId,
         CancellationToken cancellationToken)
     {
-        using var response = await SendAsync(
+        using var response = await armClient.SendAsync(
             HttpMethod.Get,
             resourceId,
             settings.NetworkArmApiVersion,
+            "read NIC state",
             null,
             null,
             cancellationToken);
-        await EnsureSuccessAsync(response, "read NIC state");
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
         var root = document.RootElement;
@@ -339,43 +335,6 @@ public sealed class VirtualMachineIsolationExecutor(
             location,
             ReadETag(response),
             networkSecurityGroupId);
-    }
-
-    private async Task<HttpResponseMessage> SendAsync(
-        HttpMethod method,
-        string resourceId,
-        string apiVersion,
-        string? body,
-        EntityTagHeaderValue? etag,
-        CancellationToken cancellationToken)
-    {
-        if (!AzureResourceId.TryValidateArmResource(resourceId))
-        {
-            throw new InvalidOperationException("An ARM resource ID is invalid.");
-        }
-
-        var credential = await credentialProvider.GetCredentialAsync(cancellationToken);
-        var token = await credential.GetTokenAsync(
-            new TokenRequestContext([cloud.ArmTokenScope]),
-            cancellationToken);
-        var uri = new Uri(
-            cloud.ArmEndpoint,
-            $"{resourceId.TrimStart('/')}?api-version={apiVersion}");
-        using var request = new HttpRequestMessage(method, uri);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
-        request.Headers.Accept.ParseAdd("application/json");
-        if (etag is not null)
-        {
-            request.Headers.IfMatch.Add(etag);
-        }
-
-        if (body is not null)
-        {
-            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-        }
-
-        var client = httpClientFactory.CreateClient("arm");
-        return await client.SendAsync(request, cancellationToken);
     }
 
     private static string BuildIsolationNsgId(string nicResourceId, Guid operationId, int index)
@@ -459,17 +418,6 @@ public sealed class VirtualMachineIsolationExecutor(
         return raw.StartsWith("W/", StringComparison.OrdinalIgnoreCase)
             ? new EntityTagHeaderValue(parsed.Tag, isWeak: true).Tag
             : parsed.Tag;
-    }
-
-    private static async Task EnsureSuccessAsync(HttpResponseMessage response, string operation)
-    {
-        if (response.IsSuccessStatusCode)
-        {
-            return;
-        }
-
-        await response.Content.CopyToAsync(Stream.Null);
-        throw new ArmRequestException((int)response.StatusCode, operation);
     }
 
     private sealed record NetworkInterfaceState(

@@ -6,17 +6,20 @@ for resource-specific isolation tools and is intended to run on Windows Azure Ap
 ## Project layout
 
 ```text
-src/Azmcp.Server
-  Authentication     Incoming Entra checks and outgoing hosting credentials
-  Commands           MCP routing and isolation commands
-  Hosting            ASP.NET Core HTTP host and MCP registration
-  Models             Validated input and source-generated JSON contracts
-  Services           Isolation orchestration, ARM, PostgreSQL, and Serilog sinks
-  web.config         App Service startup through the shared .NET runtime
+src/Azmcp.Core         Models, isolation use cases, contracts, and shared configuration
+src/Azmcp.Azure        ARM executors, Entra credentials, and Graph adapter
+src/Azmcp.Persistence  PostgreSQL repositories and database logging adapter
+src/Azmcp.Server       MCP/HTTP host, composition root, and hosted workers
+  Commands             MCP routing and isolation commands
+  Hosting              ASP.NET Core HTTP host and MCP registration
+  web.config           App Service startup through the shared .NET runtime
 infra/postgres       Inventory, isolation-operation, and service-log schema migrations
 infra/runbooks       Azure public-inventory scanner
 tests                HTTP protocol, safety, logging, and inventory-runbook tests
 ```
+
+Project references are intentionally one-way: Azure and Persistence depend on Core; Server
+composes all three. Do not add references from Core or infrastructure projects back to Server.
 
 ## Build and offline tests
 

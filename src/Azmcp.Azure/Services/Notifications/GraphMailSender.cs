@@ -4,12 +4,11 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Azmcp.Server.Authentication;
 using Azmcp.Server.Models;
-using Azure.Core;
 
 namespace Azmcp.Server.Services.Notifications;
 
 public sealed class GraphMailSender(
-    INotificationTokenCredentialProvider credentialProvider,
+    INotificationAccessTokenProvider accessTokenProvider,
     IHttpClientFactory httpClientFactory,
     AzureCloudSettings cloud) : IGraphMailSender
 {
@@ -18,16 +17,15 @@ public sealed class GraphMailSender(
         bool saveToSentItems,
         CancellationToken cancellationToken)
     {
-        var credential = await credentialProvider.GetCredentialAsync(cancellationToken);
-        var token = await credential.GetTokenAsync(
-            new TokenRequestContext([cloud.GraphTokenScope]),
+        var token = await accessTokenProvider.GetAccessTokenAsync(
+            cloud.GraphTokenScope,
             cancellationToken);
         var sender = Uri.EscapeDataString(notification.SenderUserId);
         var requestUri = new Uri(
             cloud.GraphEndpoint,
             $"v1.0/users/{sender}/sendMail");
         using var request = new HttpRequestMessage(HttpMethod.Post, requestUri);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.Accept.ParseAdd("application/json");
         request.Content = new StringContent(
             BuildBody(notification, saveToSentItems).ToJsonString(),

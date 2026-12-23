@@ -1,4 +1,7 @@
 <Solution>
+  <Project Path="src\Azmcp.Core\Azmcp.Core.csproj" />
+  <Project Path="src\Azmcp.Azure\Azmcp.Azure.csproj" />
+  <Project Path="src\Azmcp.Persistence\Azmcp.Persistence.csproj" />
   <Project Path="src\Azmcp.Server\Azmcp.Server.csproj" />
   <Project Path="tests\Azmcp.Server.Tests\Azmcp.Server.Tests.csproj" />
 </Solution>

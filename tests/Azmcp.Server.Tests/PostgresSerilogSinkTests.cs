@@ -38,6 +38,8 @@ public sealed class PostgresSerilogSinkTests
     [Theory]
     [InlineData("Azmcp.Server.Commands.IsolateCommand", "mcp-command")]
     [InlineData("Azmcp.Server.Services.AppServiceIsolationExecutor", "azure-arm")]
+    [InlineData("Azmcp.Server.Services.VirtualMachineIsolationExecutor", "azure-arm")]
+    [InlineData("Azmcp.Server.Services.ArmResourceClient", "azure-arm")]
     [InlineData("Azmcp.Server.Services.PostgresIsolationRepository", "postgres")]
     [InlineData("Azmcp.Server.Services.IsolationWorker", "isolation-worker")]
     [InlineData("Azmcp.Server.Services.IsolationOperationProcessor", "isolation-worker")]

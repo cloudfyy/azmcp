@@ -53,8 +53,8 @@ Values shown for `appsettings.json` are the committed defaults.
 | `Isolation:WorkerPollIntervalSeconds` | `Isolation__WorkerPollIntervalSeconds` | `2` | Delay between empty queue polls. |
 | `Isolation:WorkerLeaseDurationSeconds` | `Isolation__WorkerLeaseDurationSeconds` | `120` | PostgreSQL operation lease duration. |
 | `Isolation:WorkerMaxAttempts` | `Isolation__WorkerMaxAttempts` | `3` | Maximum bounded attempts for transient failures. |
-| `Isolation:WorkerRetryBaseSeconds` | `Isolation__WorkerRetryBaseSeconds` | `5` | Initial exponential retry delay. |
-| `Isolation:WorkerRetryMaxSeconds` | `Isolation__WorkerRetryMaxSeconds` | `60` | Maximum exponential retry delay. |
+| `Isolation:WorkerRetryBaseSeconds` | `Isolation__WorkerRetryBaseSeconds` | `5` | Initial local exponential retry delay; retries include up to 20% negative jitter. |
+| `Isolation:WorkerRetryMaxSeconds` | `Isolation__WorkerRetryMaxSeconds` | `60` | Maximum local exponential retry delay. An ARM `Retry-After` or `x-ms-retry-after-ms` hint takes precedence and may exceed this value. |
 | `Logging:LogLevel:Default` | `Logging__LogLevel__Default` | `Information` | Default log level. |
 | `Logging:LogLevel:Microsoft.AspNetCore` | `Logging__LogLevel__Microsoft.AspNetCore` | `Warning` | ASP.NET Core log level. |
 | `Logging:LogLevel:Azure` | `Logging__LogLevel__Azure` | `Warning` | Azure SDK log level. |

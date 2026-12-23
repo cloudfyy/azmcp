@@ -203,6 +203,25 @@ public sealed class IsolationOperationProcessorTests
     }
 
     [Fact]
+    public async Task ArmRetryAfterOverridesLocalRetryDelay()
+    {
+        var (processor, repository, executor) = CreateProcessor();
+        var operation = Operation();
+        var requestedAt = DateTimeOffset.UtcNow;
+        executor.ReadBaselineAsync(ResourceId, Arg.Any<CancellationToken>())
+            .ThrowsAsync(new ArmRequestException(429, "read", TimeSpan.FromSeconds(90)));
+
+        await processor.ProcessAsync(operation, TestContext.Current.CancellationToken);
+
+        await repository.Received(1).RequeueAsync(
+            operation.OperationId,
+            LeaseOwner,
+            Arg.Is<DateTimeOffset>(time => time >= requestedAt.AddSeconds(90)),
+            "ARM HTTP 429",
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task PatchErrorWithDisabledReadbackCompletesAsIsolated()
     {
         var (processor, repository, executor) = CreateProcessor();

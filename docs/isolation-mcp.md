@@ -404,6 +404,17 @@ before deleting its isolation NSG.
 Run restore only under a separate approval and incident procedure. Do not rerun the original
 confirmation to recover or roll back an operation.
 
+## ARM transport and throttling
+
+App Service and VM executors share one ARM client for token acquisition, request construction,
+conditional headers, and safe HTTP error handling. The client does not automatically retry HTTP
+requests. For queued work, the Worker honors ARM's `x-ms-retry-after-ms` or `Retry-After` value
+when scheduling a transient retry; otherwise it uses the configured bounded exponential delay
+with jitter. A failed write is retried only after the Worker reads back the resource and confirms
+the baseline is unchanged. If the write outcome cannot be determined, the operation requires
+manual reconciliation rather than an automatic retry. Synchronous ARM throttling returns HTTP 429
+with a safe retry-delay suggestion when ARM provides one.
+
 ## Terminal email notification
 
 Terminal operations can enqueue an email notification after `Isolated`, `Failed`, or
@@ -490,6 +501,7 @@ Offline tests cover:
 - Graph notification outbox, recipient-empty skip, sender/recipient validation, and 202 acceptance;
 - Serilog source classification and safe structured-property filtering;
 - Azure China ARM token scope and ETag transmission;
+- shared ARM transport and throttling-header handling;
 - HTTP MCP discovery and tool routing.
 
 Application code does not create RBAC definitions or assignments. Deploy authorization only through

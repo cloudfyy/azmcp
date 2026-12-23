@@ -2,13 +2,6 @@ using Azmcp.Server.Models;
 
 namespace Azmcp.Server.Authentication;
 
-public interface IIsolationCallerContext
-{
-    bool HasIsolationPermission();
-
-    string GetRequiredCallerId();
-}
-
 public sealed class HttpIsolationCallerContext(
     IHttpContextAccessor httpContextAccessor) : IIsolationCallerContext
 {

@@ -83,6 +83,7 @@ public static class ServerHost
         {
             builder.Services.AddSingleton<IAzureTokenCredentialProvider, HostingEnvironmentTokenCredentialProvider>();
         }
+        builder.Services.AddSingleton<IAzureAccessTokenProvider, AzureAccessTokenProvider>();
 
         builder.Services.AddAuthentication(authentication =>
         {
@@ -164,6 +165,7 @@ public static class ServerHost
         services.AddSingleton<IIsolationCallerContext, HttpIsolationCallerContext>();
         services.AddSingleton<IIsolationService, IsolationService>();
         services.AddSingleton<IIsolationRepository, PostgresIsolationRepository>();
+        services.AddSingleton<IArmResourceClient, ArmResourceClient>();
         services.AddSingleton<IsolationNotificationFactory>();
         services.AddSingleton<IAppServiceIsolationExecutor, AppServiceIsolationExecutor>();
         services.AddSingleton<IVirtualMachineIsolationExecutor, VirtualMachineIsolationExecutor>();
@@ -174,6 +176,7 @@ public static class ServerHost
         }
 
         services.AddSingleton<INotificationTokenCredentialProvider, NotificationTokenCredentialProvider>();
+        services.AddSingleton<INotificationAccessTokenProvider, NotificationAccessTokenProvider>();
         services.AddSingleton<IGraphMailSender, GraphMailSender>();
         services.AddSingleton<IIsolationNotificationRepository, PostgresNotificationRepository>();
         services.AddSingleton<NotificationOperationProcessor>();

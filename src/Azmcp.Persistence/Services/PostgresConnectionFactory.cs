@@ -1,26 +1,24 @@
 using Azmcp.Server.Authentication;
-using Azure.Core;
 using Npgsql;
 
 namespace Azmcp.Server.Services;
 
 public sealed class PostgresConnectionFactory(
-    IAzureTokenCredentialProvider credentialProvider,
+    IAzureAccessTokenProvider accessTokenProvider,
     AzureCloudSettings cloud,
     IsolationSettings settings)
 {
     public async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
     {
-        var credential = await credentialProvider.GetCredentialAsync(cancellationToken);
-        var token = await credential.GetTokenAsync(
-            new TokenRequestContext([cloud.PostgresTokenScope]),
+        var token = await accessTokenProvider.GetAccessTokenAsync(
+            cloud.PostgresTokenScope,
             cancellationToken);
         var builder = new NpgsqlConnectionStringBuilder
         {
             Host = settings.PostgresHost,
             Database = settings.PostgresDatabase,
             Username = settings.PostgresUsername,
-            Password = token.Token,
+            Password = token,
             SslMode = SslMode.VerifyFull,
             Timeout = 30,
             CommandTimeout = 30,

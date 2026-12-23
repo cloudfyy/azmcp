@@ -4,17 +4,18 @@
 
 ```text
 azmcp/
-├─ src/Azmcp.Server/                  # .NET 10 MCP 控制服务
-│  ├─ Authentication/                 # Entra、云端点、调用者与下游凭据
-│  ├─ Commands/                       # MCP 工具定义、路由与协议适配
-│  ├─ Hosting/                        # 组合根、HTTP 管道、启动参数
-│  ├─ Models/                         # 输入、输出、状态与序列化上下文
-│  ├─ Services/                       # 隔离领域服务、Worker、ARM、PostgreSQL
-│  │  ├─ Logging/                     # PostgreSQL 异步结构化日志
-│  │  └─ Notifications/               # Graph 邮件 Outbox 与 Worker
-│  ├─ Program.cs                      # 进程入口
-│  ├─ appsettings.json                # 安全默认配置
-│  └─ web.config                      # Windows App Service out-of-process 启动
+├─ src/
+│  ├─ Azmcp.Core/                     # 模型、用例、端口与共享配置
+│  ├─ Azmcp.Azure/                    # ARM、Entra 凭据与 Graph 适配器
+│  ├─ Azmcp.Persistence/              # PostgreSQL 仓储与数据库日志适配器
+│  └─ Azmcp.Server/                  # .NET 10 MCP Host 与组合根
+│     ├─ Authentication/              # HTTP 调用者上下文实现
+│     ├─ Commands/                    # MCP 工具定义、路由与协议适配
+│     ├─ Hosting/                     # 组合根、HTTP 管道、后台 Worker
+│     ├─ Services/                    # Hosted Workers
+│     ├─ Program.cs                   # 进程入口
+│     ├─ appsettings.json             # 安全默认配置
+│     └─ web.config                   # Windows App Service out-of-process 启动
 ├─ infra/
 │  ├─ control-plane/                  # 控制面订阅级 Bicep 与模块
 │  ├─ tests/
@@ -37,6 +38,9 @@ azmcp/
 
 `bin/`、`obj/` 和 `.work/` 是生成产物，不属于逻辑代码结构。
 
+项目引用保持单向：`Azmcp.Azure` 和 `Azmcp.Persistence` 都只依赖 `Azmcp.Core`；
+`Azmcp.Server` 作为组合根引用这三个项目。基础模块不得反向引用 Server 或彼此引用。
+
 ## 服务启动链
 
 ```mermaid
@@ -56,10 +60,10 @@ flowchart LR
 3. [`McpToolRouter.cs`](../../src/Azmcp.Server/Commands/McpToolRouter.cs)：工具可见性与路由。
 4. [`IsolateCommand.cs`](../../src/Azmcp.Server/Commands/IsolateCommand.cs)：MCP 协议、elicitation
    和错误映射。
-5. [`IsolationService.cs`](../../src/Azmcp.Server/Services/IsolationService.cs)：预览、批准和
+5. [`IsolationService.cs`](../../src/Azmcp.Core/Services/IsolationService.cs)：预览、批准和
    查询的领域规则。
 6. [`IsolationWorker.cs`](../../src/Azmcp.Server/Services/IsolationWorker.cs) 与
-   [`IsolationOperationProcessor.cs`](../../src/Azmcp.Server/Services/IsolationOperationProcessor.cs)：
+   [`IsolationOperationProcessor.cs`](../../src/Azmcp.Core/Services/IsolationOperationProcessor.cs)：
    后台执行和对账。
 
 ## 模块职责
@@ -68,11 +72,11 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `AzureCloudSettings.cs` | 选择 Azure Public / Azure China 的 Entra、ARM、Graph 和 PostgreSQL 端点 |
-| `EntraSettings.cs` | 校验服务端配置，判断 MCP 基础权限和隔离专用权限 |
-| `IsolationCallerContext.cs` | 从已认证请求提取稳定调用者 ID 与隔离权限 |
-| `HostingEnvironmentTokenCredentialProvider.cs` | Environment -> Managed Identity -> Azure CLI 凭据链 |
-| `OnBehalfOfTokenCredentialProvider.cs` | 通用 OBO 支持；启用隔离时不允许使用 |
+| Core `AzureCloudSettings.cs` | 选择 Azure Public / Azure China 的 Entra、ARM、Graph 和 PostgreSQL 端点 |
+| Azure `EntraSettings.cs` | 校验服务端配置，判断 MCP 基础权限和隔离专用权限 |
+| Core `IIsolationCallerContext.cs` / Server `IsolationCallerContext.cs` | 调用者端口及 HTTP 实现 |
+| Azure `HostingEnvironmentTokenCredentialProvider.cs` | Environment -> Managed Identity -> Azure CLI 凭据链 |
+| Azure `OnBehalfOfTokenCredentialProvider.cs` | 通用 OBO 支持；启用隔离时不允许使用 |
 
 ### `Commands`
 
@@ -83,7 +87,7 @@ flowchart LR
 
 命令层不直接编写 SQL 或 ARM PATCH；它负责协议与领域服务之间的边界。
 
-### `Models`
+### Core `Models`
 
 | 文件 | 职责 |
 | --- | --- |
@@ -94,37 +98,36 @@ flowchart LR
 | `AzureResourceId.cs` | 资源 ID 规范化和 Web App / VM 类型校验 |
 | `AzmcpJsonContext.cs` | System.Text.Json 源生成上下文 |
 
-### `Services`
+### Core `Services`
 
 | 文件 | 职责 |
 | --- | --- |
 | `IsolationService.cs` | 业务编排：库存查找、计划摘要、批准绑定、入队、状态查询、取消和查询 |
-| `PostgresIsolationRepository.cs` | 库存读取、原子取消、调用者范围查询、操作持久化、租约、终态事务和通知 Outbox |
-| `AppServiceIsolationExecutor.cs` | ARM GET、只修改一个字段的条件 PATCH、回读基线 |
-| `VirtualMachineIsolationExecutor.cs` | 获取 VM/NIC 基线、创建每 NIC deny-all NSG、条件更新关联与回读验证 |
-| `IsolationWorker.cs` | 回收过期预览，并轮询领取待执行操作 |
 | `IsolationOperationProcessor.cs` | 基线核对、写入、回读、重试、失败对账 |
 | `IsolationSettings.cs` | 功能开关、保护资源、时效、Worker 与通知参数校验 |
-| `PostgresConnectionFactory.cs` | 使用 Entra 令牌建立 PostgreSQL 连接 |
+| Repository / executor interfaces | Azure 与 PostgreSQL 适配器实现的端口 |
 
-### `Services/Notifications`
+### Azure 与 Persistence 适配器
 
 | 文件 | 职责 |
 | --- | --- |
-| `IsolationNotificationFactory.cs` | 从隔离终态创建不含敏感批准信息的邮件 |
-| `NotificationWorker.cs` | 清理未知发送租约并轮询 Outbox |
-| `NotificationOperationProcessor.cs` | Graph 发送、有限重试和终态记录 |
-| `GraphMailSender.cs` | 构造并调用云环境对应的 Graph `sendMail` |
-| `PostgresNotificationRepository.cs` | 通知领取、租约、接受、重排与失败 |
-| `NotificationTokenCredentialProvider.cs` | 复用控制身份或选择独立通知 UAMI |
+| Azure `AppServiceIsolationExecutor.cs` / `VirtualMachineIsolationExecutor.cs` | ARM 资源读取、条件写入与回读验证 |
+| Azure `ArmResourceClient.cs` | 共享 ARM token、HTTP 请求和限流元数据处理 |
+| Azure `GraphMailSender.cs` | 构造并调用云环境对应的 Graph `sendMail` |
+| Azure `NotificationTokenCredentialProvider.cs` | 复用控制身份或选择独立通知 UAMI |
+| Persistence `PostgresIsolationRepository.cs` | 库存、隔离操作、租约和终态事务 |
+| Persistence `PostgresNotificationRepository.cs` | 通知领取、租约、接受、重排与失败 |
+| Persistence `PostgresConnectionFactory.cs` | 使用 Entra 访问令牌建立 PostgreSQL 连接 |
+| Core `IsolationNotificationFactory.cs` / `NotificationOperationProcessor.cs` | 通知内容与发送重试用例 |
+| Server `IsolationWorker.cs` / `NotificationWorker.cs` | 托管后台轮询与生命周期 |
 
-### `Services/Logging`
+### Persistence `Services/Logging`
 
 Serilog 先写 stderr；启用 PostgreSQL 日志时：
 
 1. `PostgresSerilogSink` 对来源分类并仅保留安全属性；
 2. `PostgresLogQueue` 提供有界内存队列；
-3. `PostgresLogBackgroundService` 批量消费；
+3. Server `PostgresLogBackgroundService` 批量消费；
 4. `PostgresLogWriter` 写入 `isolation.service_logs`。
 
 请求处理不等待数据库日志写入。
@@ -182,12 +185,12 @@ Runbook 运行时下载并校验固定哈希的 Npgsql 包；收集或 DNS 失�
 | 需求 | 首选入口 | 必须同步检查 |
 | --- | --- | --- |
 | 增加 MCP action 或字段 | `IsolateOptions.cs`、`IsolateCommand.cs` | JSON Schema、结果模型、HTTP/命令测试、文档 |
-| 修改批准规则 | `IsolationService.cs`、`IsolateCommand.cs` | plan digest、调用者绑定、elicitation 测试 |
-| 修改 Azure 写行为 | `AppServiceIsolationExecutor.cs` | Processor 对账、ETag、回读测试、RBAC 文档 |
-| 增加状态 | 状态常量、Processor、SQL constraint | Repository、结果模型、通知、状态机文档 |
-| 修改队列语义 | `PostgresIsolationRepository.cs` | SQL 索引/约束、多实例与租约测试 |
+| 修改批准规则 | `Azmcp.Core/Services/IsolationService.cs`、`IsolateCommand.cs` | plan digest、调用者绑定、elicitation 测试 |
+| 修改 Azure 写行为 | `Azmcp.Azure/Services/*IsolationExecutor.cs` | Core Processor 对账、ETag、回读测试、RBAC 文档 |
+| 增加状态 | Core 状态常量与 Processor、SQL constraint | Persistence Repository、结果模型、通知、状态机文档 |
+| 修改队列语义 | `Azmcp.Persistence/Services/PostgresIsolationRepository.cs` | SQL 索引/约束、多实例与租约测试 |
 | 增加库存来源 | Runbook 的 Resource Graph 查询与映射阶段 | 证据来源、去重、失败原子性测试 |
-| 修改通知 | `Services/Notifications` | Outbox 迁移、Graph 权限、未知发送结果策略 |
+| 修改通知 | Core `Services/Notifications` 与 Azure/Persistence 适配器 | Outbox 迁移、Graph 权限、未知发送结果策略 |
 | 修改部署资源 | `infra/control-plane` | 参数文件、部署文档、what-if 与 Bicep build |
 
 ## 构建与验证入口
