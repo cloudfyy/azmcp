@@ -29,6 +29,11 @@
 - Added standalone Bicep targets for public Web Apps and Function Apps used by the guarded
   isolation flow.
 
+### Fixed
+
+- Updated the transitive `Microsoft.Bcl.Cryptography` dependency to 10.0.16 so the Windows App
+  Service build can pass NuGet security auditing.
+
 ### Removed
 
 - Removed the `resourcegroup_create` tool and its dedicated Azure Resource Manager dependency.

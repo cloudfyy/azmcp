@@ -10,6 +10,8 @@
     <ProjectReference Include="..\Azmcp.Persistence\Azmcp.Persistence.csproj" />
     <PackageReference Include="Azure.Identity" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <!-- Pin IdentityModel's transitive dependency above the range in GHSA-jhxf-6qff-p2jg. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Serilog" />
