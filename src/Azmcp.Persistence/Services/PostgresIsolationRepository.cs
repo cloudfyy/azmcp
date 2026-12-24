@@ -481,7 +481,8 @@ public sealed class PostgresIsolationRepository(
               AND status IN ('Running', 'Verifying')
               AND lease_owner = @leaseOwner
             RETURNING target, ticket, resource_id, completed_at, status, outcome,
-                      public_network_access_before, manual_rollback_steps::text
+                      public_network_access_before, manual_rollback_steps::text,
+                      baseline_state::text
             """;
         command.Parameters.AddWithValue("operationId", operationId);
         command.Parameters.AddWithValue("leaseOwner", leaseOwner);
@@ -590,7 +591,8 @@ public sealed class PostgresIsolationRepository(
             completion.PublicNetworkAccessBefore,
             completion.Outcome,
             completion.CompletedAt,
-            completion.ManualRollbackSteps);
+            completion.ManualRollbackSteps,
+            completion.NetworkDirection);
         if (notification is null)
         {
             return;
@@ -632,6 +634,9 @@ public sealed class PostgresIsolationRepository(
             reader.GetString(7),
             AzmcpJsonContext.Default.StringArray)
             ?? throw new InvalidOperationException("Stored manual rollback steps are invalid.");
+        var networkDirection = reader.GetString(6).Equals("NotApplicable", StringComparison.Ordinal)
+            ? ReadNetworkDirection(reader.GetString(8))
+            : null;
         return new CompletionRow(
             reader.GetString(0),
             reader.GetString(1),
@@ -640,7 +645,26 @@ public sealed class PostgresIsolationRepository(
             reader.GetString(4),
             reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
             reader.GetString(6),
-            rollbackSteps);
+            rollbackSteps,
+            networkDirection);
+    }
+
+    private static string ReadNetworkDirection(string baselineStateJson)
+    {
+        try
+        {
+            var networkDirection = JsonSerializer.Deserialize(
+                baselineStateJson,
+                AzmcpJsonContext.Default.VirtualMachineBaseline)?.NetworkDirection;
+            return networkDirection is not null
+                && VirtualMachineIsolationDirection.IsKnown(networkDirection)
+                    ? networkDirection
+                    : VirtualMachineIsolationDirection.Both;
+        }
+        catch (JsonException)
+        {
+            return VirtualMachineIsolationDirection.Both;
+        }
     }
 
     private sealed record CompletionRow(
@@ -651,5 +675,6 @@ public sealed class PostgresIsolationRepository(
         string Status,
         string Outcome,
         string PublicNetworkAccessBefore,
-        string[] ManualRollbackSteps);
+        string[] ManualRollbackSteps,
+        string? NetworkDirection);
 }

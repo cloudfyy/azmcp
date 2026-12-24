@@ -44,6 +44,21 @@ public sealed class IsolateOptionsTests
             """);
 
         Assert.Equal(VirtualMachineResourceId, options.Target);
+        Assert.Null(options.NetworkDirection);
+    }
+
+    [Theory]
+    [InlineData(VirtualMachineIsolationDirection.Inbound)]
+    [InlineData(VirtualMachineIsolationDirection.Outbound)]
+    [InlineData(VirtualMachineIsolationDirection.Both)]
+    public void PreviewAcceptsVirtualMachineNetworkDirection(string networkDirection)
+    {
+        var options = Parse($$"""
+            {"action":"preview","target":"{{VirtualMachineResourceId}}","ticket":"INC-42",
+             "networkDirection":"{{networkDirection}}"}
+            """);
+
+        Assert.Equal(networkDirection, options.NetworkDirection);
     }
 
     [Fact]
@@ -139,6 +154,7 @@ public sealed class IsolateOptionsTests
     [InlineData("""{"action":"preview","target":"20.10.20.30","port":0,"ticket":"INC-42"}""")]
     [InlineData("""{"action":"preview","target":"20.10.20.30","path":"admin","ticket":"INC-42"}""")]
     [InlineData("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42","unexpected":true}""")]
+    [InlineData("""{"action":"preview","target":"20.10.20.30","ticket":"INC-42","networkDirection":"sideways"}""")]
     [InlineData("""{"action":"status","operationId":"11111111-1111-1111-1111-111111111111","planDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""")]
     [InlineData("""{"action":"cancel","operationId":"11111111-1111-1111-1111-111111111111","confirmation":"APPROVE"}""")]
     [InlineData("""{"action":"cancel","operationId":"11111111-1111-1111-1111-111111111111","reason":" invalid "}""")]

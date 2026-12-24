@@ -15,7 +15,8 @@ public sealed record IsolateOptions(
     string? Confirmation,
     string? Reason = null,
     string? OperationStatus = null,
-    int? Limit = null)
+    int? Limit = null,
+    string? NetworkDirection = null)
 {
     public static IsolateOptions Parse(IDictionary<string, JsonElement>? arguments)
     {
@@ -29,7 +30,8 @@ public sealed record IsolateOptions(
         {
             "preview" =>
             [
-                "action", "target", "hostname", "port", "path", "ticket", "selectedResourceId"
+                "action", "target", "hostname", "port", "path", "ticket", "selectedResourceId",
+                "networkDirection"
             ],
             "confirm" =>
             [
@@ -68,7 +70,8 @@ public sealed record IsolateOptions(
                 ReadOptionalString(arguments, "selectedResourceId"),
                 null,
                 null,
-                null),
+                null,
+                NetworkDirection: ReadOptionalString(arguments, "networkDirection")),
             "confirm" => new IsolateOptions(
                 action,
                 null,
@@ -143,6 +146,12 @@ public sealed record IsolateOptions(
 
             ValidateTicket(Ticket);
             ValidateOptionalResourceId(SelectedResourceId);
+            if (NetworkDirection is not null
+                && !VirtualMachineIsolationDirection.IsKnown(NetworkDirection))
+            {
+                throw new ToolInputException("networkDirection must be inbound, outbound, or both.");
+            }
+
             if (AzureResourceId.TryValidateIsolationTarget(Target!)
                 && SelectedResourceId is not null
                 && AzureResourceId.Normalize(Target!) != AzureResourceId.Normalize(SelectedResourceId))

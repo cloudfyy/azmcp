@@ -195,6 +195,8 @@ For a fresh database, follow the [PostgreSQL initialization guide](postgres-cont
 to create both managed-identity principals, initialize the schema and grants, and apply migration
 [`007`](../infra/postgres/007-vm-isolation-baseline.sql). The guide also covers existing databases
 and optional destructive cleanup.
+The Chinese [PostgreSQL initialization and cleanup guide](postgres-initialization-cleanup.zh-CN.md)
+provides a step-by-step initialization, validation, reset, and rebuild runbook.
 
 ## Preview and deploy
 

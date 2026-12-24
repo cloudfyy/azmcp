@@ -1,6 +1,10 @@
 **/bin/
 **/obj/
+**/node_modules/
+**/dist/
+.dotnet/
 .work/
+tools/vscode-azmcp-local-console/
 *.local.json
 .env
 TestResults/

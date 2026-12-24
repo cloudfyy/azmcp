@@ -1,5 +1,9 @@
 # Initialize the PostgreSQL database
 
+For a Chinese, task-oriented procedure covering fresh initialization, migration `007`, destructive
+cleanup, verification, and rebuild, see
+[PostgreSQL 初始化与清理指南](postgres-initialization-cleanup.zh-CN.md).
+
 The Bicep deployment creates the server, application database and Entra administrator, but does
 not create application tables or managed-identity database roles. These instructions create empty
 tables and separate least-privilege roles for the App Service and Automation scanner.

@@ -128,6 +128,12 @@ public sealed class IsolationService(
                 cancellationToken);
         }
 
+        if (options.NetworkDirection is not null)
+        {
+            throw new ToolInputException(
+                "networkDirection is supported only for Virtual Machine isolation.");
+        }
+
         var baseline = await executor.ReadPreviewBaselineAsync(selected.ResourceId, cancellationToken);
         if (!string.Equals(AzureResourceId.Normalize(baseline.ResourceId), selected.ResourceId,
                 StringComparison.Ordinal))
@@ -261,6 +267,11 @@ public sealed class IsolationService(
             selected.ResourceId,
             operationId,
             cancellationToken);
+        baseline = baseline with
+        {
+            NetworkDirection = options.NetworkDirection
+                ?? VirtualMachineIsolationDirection.Inbound
+        };
         if (!string.Equals(
                 AzureResourceId.Normalize(baseline.ResourceId),
                 selected.ResourceId,
@@ -280,7 +291,7 @@ public sealed class IsolationService(
         var now = DateTimeOffset.UtcNow;
         var expiresAt = now.Add(settings.PreviewLifetime);
         var field = "networkInterfaces[*].properties.networkSecurityGroup.id";
-        var proposedValue = $"Attach deny-all inbound/outbound NSGs to all {baseline.NetworkInterfaces.Length} NIC(s)";
+        var proposedValue = BuildVirtualMachineProposedValue(baseline);
         var currentValue = $"Preserve original NSG association on all {baseline.NetworkInterfaces.Length} NIC(s)";
         var baselineStateJson = JsonSerializer.Serialize(
             baseline,
@@ -373,6 +384,9 @@ public sealed class IsolationService(
 
         return steps.ToArray();
     }
+
+    private static string BuildVirtualMachineProposedValue(VirtualMachineBaseline baseline) =>
+        $"Attach deny-all {VirtualMachineIsolationDirection.Describe(baseline.NetworkDirection)} NSGs to all {baseline.NetworkInterfaces.Length} NIC(s)";
 
     private async Task<IsolateResult> ConfirmAsync(
         IsolateOptions options,
@@ -611,7 +625,7 @@ public sealed class IsolationService(
             var nicCount = baseline.NetworkInterfaces.Length;
             field = "networkInterfaces[*].properties.networkSecurityGroup.id";
             currentValue = $"Preserve original NSG association on all {nicCount} NIC(s)";
-            proposedValue = $"Attach deny-all inbound/outbound NSGs to all {nicCount} NIC(s)";
+            proposedValue = BuildVirtualMachineProposedValue(baseline);
         }
 
         return new(

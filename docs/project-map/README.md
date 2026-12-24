@@ -69,6 +69,7 @@ flowchart LR
 
 项目地图用于建立全局心智模型。涉及部署参数、权限或操作命令时，以现有专项文档为准：
 
+- [初始化、部署、配置与全流程验收总指南](../azmcp-end-to-end-deployment-and-acceptance.zh-CN.md)
 - [隔离操作契约](../isolation-mcp.md)
 - [MCP 使用者上手指南](../mcp-user-getting-started.md)
 - [MCP 聊天 SOP（虚构演练）](../mcp-chat-sop.md)
@@ -77,5 +78,5 @@ flowchart LR
 - [控制面部署](../control-plane-deployment.md)
 - [库存 Runbook](../inventory-runbook.md)
 - [PostgreSQL 控制身份](../postgres-control-principal.md)
+- [PostgreSQL 初始化与清理（中文）](../postgres-initialization-cleanup.zh-CN.md)
 - [开发与测试](../development.md)
-

@@ -49,8 +49,13 @@ public sealed class VirtualMachineIsolationExecutorTests
         Assert.Equal(OriginalNsgResourceId, Assert.Single(baseline.NetworkInterfaces).ExistingNetworkSecurityGroupId);
     }
 
-    [Fact]
-    public async Task ReadApplyAndVerifyUsesDenyAllRulesAndConditionalNicUpdate()
+    [Theory]
+    [InlineData(VirtualMachineIsolationDirection.Inbound, 1)]
+    [InlineData(VirtualMachineIsolationDirection.Outbound, 1)]
+    [InlineData(VirtualMachineIsolationDirection.Both, 2)]
+    public async Task ReadApplyAndVerifyUsesRequestedDenyAllRulesAndConditionalNicUpdate(
+        string networkDirection,
+        int expectedRuleCount)
     {
         var operationId = Guid.NewGuid();
         var isolationNsgResourceId =
@@ -83,9 +88,19 @@ public sealed class VirtualMachineIsolationExecutorTests
                 var body = await request.Content!.ReadAsStringAsync(cancellationToken);
                 using var document = JsonDocument.Parse(body);
                 var rules = document.RootElement.GetProperty("properties").GetProperty("securityRules");
-                Assert.Equal(2, rules.GetArrayLength());
-                AssertDenyAllRule(rules[0], "DenyAllInbound", "Inbound");
-                AssertDenyAllRule(rules[1], "DenyAllOutbound", "Outbound");
+                Assert.Equal(expectedRuleCount, rules.GetArrayLength());
+                if (networkDirection == VirtualMachineIsolationDirection.Outbound)
+                {
+                    AssertDenyAllRule(rules[0], "DenyAllOutbound", "Outbound");
+                }
+                else
+                {
+                    AssertDenyAllRule(rules[0], "DenyAllInbound", "Inbound");
+                    if (networkDirection == VirtualMachineIsolationDirection.Both)
+                    {
+                        AssertDenyAllRule(rules[1], "DenyAllOutbound", "Outbound");
+                    }
+                }
                 return Response(HttpStatusCode.Created, "{}");
             }
 
@@ -110,7 +125,7 @@ public sealed class VirtualMachineIsolationExecutorTests
             {
                 Assert.Equal(HttpMethod.Get, request.Method);
                 Assert.Contains(isolationNsgResourceId, request.RequestUri!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
-                return Response(HttpStatusCode.OK, DenyAllNsgJson(isolationNsgResourceId));
+                return Response(HttpStatusCode.OK, DenyAllNsgJson(isolationNsgResourceId, networkDirection));
             }
 
             throw new InvalidOperationException($"Unexpected ARM request #{call}.");
@@ -123,6 +138,7 @@ public sealed class VirtualMachineIsolationExecutorTests
             operationId,
             TestContext.Current.CancellationToken);
 
+        baseline = baseline with { NetworkDirection = networkDirection };
         Assert.Equal(OriginalNsgResourceId, baseline.NetworkInterfaces.Single().ExistingNetworkSecurityGroupId);
         Assert.Equal(isolationNsgResourceId, baseline.NetworkInterfaces.Single().IsolationNetworkSecurityGroupId);
         Assert.Equal(64, baseline.Hash.Length);
@@ -132,6 +148,24 @@ public sealed class VirtualMachineIsolationExecutorTests
 
         Assert.True(isolated);
         Assert.Equal(7, calls);
+    }
+
+    [Fact]
+    public void LegacyBaselineWithoutDirectionDefaultsToBoth()
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            resourceId = VirtualMachineResourceId,
+            hash = new string('b', 64),
+            networkInterfaces = Array.Empty<object>()
+        });
+
+        var baseline = JsonSerializer.Deserialize(
+            json,
+            AzmcpJsonContext.Default.VirtualMachineBaseline);
+
+        Assert.NotNull(baseline);
+        Assert.Equal(VirtualMachineIsolationDirection.Both, baseline.NetworkDirection);
     }
 
     [Fact]
@@ -223,18 +257,27 @@ public sealed class VirtualMachineIsolationExecutorTests
         }
     });
 
-    private static string DenyAllNsgJson(string nsgResourceId) => JsonSerializer.Serialize(new
-    {
-        id = nsgResourceId,
-        properties = new
+    private static string DenyAllNsgJson(
+        string nsgResourceId,
+        string networkDirection = VirtualMachineIsolationDirection.Both) => JsonSerializer.Serialize(new
         {
-            securityRules = new[]
+            id = nsgResourceId,
+            properties = new
             {
-                Rule("DenyAllInbound", "Inbound"),
-                Rule("DenyAllOutbound", "Outbound")
+                securityRules = networkDirection switch
+                {
+                    VirtualMachineIsolationDirection.Inbound =>
+                        new[] { Rule("DenyAllInbound", "Inbound") },
+                    VirtualMachineIsolationDirection.Outbound =>
+                        new[] { Rule("DenyAllOutbound", "Outbound") },
+                    _ => new[]
+                    {
+                        Rule("DenyAllInbound", "Inbound"),
+                        Rule("DenyAllOutbound", "Outbound")
+                    }
+                }
             }
-        }
-    });
+        });
 
     private static string DenyAllNsgJsonWithAllow(string nsgResourceId) => JsonSerializer.Serialize(new
     {

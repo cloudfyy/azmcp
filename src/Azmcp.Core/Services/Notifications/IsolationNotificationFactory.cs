@@ -13,7 +13,8 @@ public sealed class IsolationNotificationFactory(IsolationSettings settings)
         string publicNetworkAccessBefore,
         string outcome,
         DateTimeOffset completedAt,
-        string[] manualRollbackSteps)
+        string[] manualRollbackSteps,
+        string? networkDirection = null)
     {
         var notification = settings.Notification;
         if (notification is null
@@ -30,7 +31,7 @@ public sealed class IsolationNotificationFactory(IsolationSettings settings)
         var requestedAction = publicNetworkAccessBefore.Equals(
             "NotApplicable",
             StringComparison.Ordinal)
-                ? "Attach deny-all inbound and outbound NSGs to every Virtual Machine NIC."
+                ? $"Attach deny-all {VirtualMachineIsolationDirection.Describe(networkDirection ?? VirtualMachineIsolationDirection.Both)} NSGs to every Virtual Machine NIC."
                 : $"Change {resourceId} from publicNetworkAccess={publicNetworkAccessBefore} to Disabled.";
         var body = $$"""
             Emergency isolation operation completed.

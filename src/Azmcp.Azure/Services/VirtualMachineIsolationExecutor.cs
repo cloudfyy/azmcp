@@ -113,7 +113,10 @@ public sealed class VirtualMachineIsolationExecutor(
 
         foreach (var nic in baseline.NetworkInterfaces)
         {
-            await CreateDenyAllNetworkSecurityGroupAsync(nic, cancellationToken);
+            await CreateDenyAllNetworkSecurityGroupAsync(
+                nic,
+                baseline.NetworkDirection,
+                cancellationToken);
         }
 
         foreach (var nic in baseline.NetworkInterfaces)
@@ -163,7 +166,10 @@ public sealed class VirtualMachineIsolationExecutor(
                     AzureResourceId.Normalize(current.NetworkSecurityGroupId ?? string.Empty),
                     AzureResourceId.Normalize(expected.IsolationNetworkSecurityGroupId),
                     StringComparison.Ordinal)
-                || !await HasDenyAllRulesAsync(expected, cancellationToken))
+                || !await HasDenyAllRulesAsync(
+                    expected,
+                    baseline.NetworkDirection,
+                    cancellationToken))
             {
                 return false;
             }
@@ -174,6 +180,7 @@ public sealed class VirtualMachineIsolationExecutor(
 
     private async Task CreateDenyAllNetworkSecurityGroupAsync(
         VirtualMachineNicBaseline nic,
+        string networkDirection,
         CancellationToken cancellationToken)
     {
         var body = JsonSerializer.Serialize(new
@@ -185,39 +192,7 @@ public sealed class VirtualMachineIsolationExecutor(
             },
             properties = new
             {
-                securityRules = new object[]
-                {
-                    new
-                    {
-                        name = InboundRuleName,
-                        properties = new
-                        {
-                            priority = 100,
-                            protocol = "*",
-                            access = "Deny",
-                            direction = "Inbound",
-                            sourceAddressPrefix = "*",
-                            sourcePortRange = "*",
-                            destinationAddressPrefix = "*",
-                            destinationPortRange = "*"
-                        }
-                    },
-                    new
-                    {
-                        name = OutboundRuleName,
-                        properties = new
-                        {
-                            priority = 100,
-                            protocol = "*",
-                            access = "Deny",
-                            direction = "Outbound",
-                            sourceAddressPrefix = "*",
-                            sourcePortRange = "*",
-                            destinationAddressPrefix = "*",
-                            destinationPortRange = "*"
-                        }
-                    }
-                }
+                securityRules = BuildDenyAllRules(networkDirection)
             }
         });
         using var response = await armClient.SendAsync(
@@ -232,6 +207,7 @@ public sealed class VirtualMachineIsolationExecutor(
 
     private async Task<bool> HasDenyAllRulesAsync(
         VirtualMachineNicBaseline nic,
+        string networkDirection,
         CancellationToken cancellationToken)
     {
         using var response = await armClient.SendAsync(
@@ -255,14 +231,25 @@ public sealed class VirtualMachineIsolationExecutor(
 
         if (!root.TryGetProperty("properties", out var properties)
             || !properties.TryGetProperty("securityRules", out var rules)
-            || rules.ValueKind != JsonValueKind.Array
-            || rules.GetArrayLength() != 2)
+            || rules.ValueKind != JsonValueKind.Array)
         {
             return false;
         }
 
-        return HasDenyAllRule(rules, InboundRuleName, "Inbound")
-            && HasDenyAllRule(rules, OutboundRuleName, "Outbound");
+        return networkDirection switch
+        {
+            VirtualMachineIsolationDirection.Inbound =>
+                rules.GetArrayLength() == 1
+                && HasDenyAllRule(rules, InboundRuleName, "Inbound"),
+            VirtualMachineIsolationDirection.Outbound =>
+                rules.GetArrayLength() == 1
+                && HasDenyAllRule(rules, OutboundRuleName, "Outbound"),
+            VirtualMachineIsolationDirection.Both =>
+                rules.GetArrayLength() == 2
+                && HasDenyAllRule(rules, InboundRuleName, "Inbound")
+                && HasDenyAllRule(rules, OutboundRuleName, "Outbound"),
+            _ => throw new InvalidOperationException("The VM isolation network direction is invalid.")
+        };
     }
 
     private async Task<string[]> ReadVirtualMachineNicIdsAsync(
@@ -358,6 +345,45 @@ public sealed class VirtualMachineIsolationExecutor(
 
         return $"{nicResourceId[..nicIndex]}/providers/Microsoft.Network/networkSecurityGroups/azmcp-vmiso-{operationId:N}-{index}";
     }
+
+    private static object[] BuildDenyAllRules(string networkDirection)
+    {
+        if (!VirtualMachineIsolationDirection.IsKnown(networkDirection))
+        {
+            throw new InvalidOperationException("The VM isolation network direction is invalid.");
+        }
+
+        var rules = new List<object>();
+        if (networkDirection is VirtualMachineIsolationDirection.Inbound
+            or VirtualMachineIsolationDirection.Both)
+        {
+            rules.Add(CreateDenyAllRule(InboundRuleName, "Inbound"));
+        }
+
+        if (networkDirection is VirtualMachineIsolationDirection.Outbound
+            or VirtualMachineIsolationDirection.Both)
+        {
+            rules.Add(CreateDenyAllRule(OutboundRuleName, "Outbound"));
+        }
+
+        return rules.ToArray();
+    }
+
+    private static object CreateDenyAllRule(string name, string direction) => new
+    {
+        name,
+        properties = new
+        {
+            priority = 100,
+            protocol = "*",
+            access = "Deny",
+            direction,
+            sourceAddressPrefix = "*",
+            sourcePortRange = "*",
+            destinationAddressPrefix = "*",
+            destinationPortRange = "*"
+        }
+    };
 
     private static bool HasDenyAllRule(JsonElement rules, string name, string direction)
     {

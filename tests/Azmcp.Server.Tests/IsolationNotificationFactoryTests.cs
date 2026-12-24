@@ -100,6 +100,50 @@ public sealed class IsolationNotificationFactoryTests
         Assert.DoesNotContain("publicNetworkAccess=NotApplicable", notification.Body, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void VirtualMachineInboundNotificationDoesNotClaimOutboundDenial()
+    {
+        var factory = CreateFactory(enabled: true, recipients: ["soc@example.cn"]);
+
+        var notification = factory.TryCreate(
+            Guid.NewGuid(),
+            IsolationOperationStatus.Isolated,
+            "vm-test",
+            "INC-42",
+            "/subscriptions/test/resourceGroups/lab/providers/Microsoft.Compute/virtualMachines/vm-test",
+            "NotApplicable",
+            "ARM verified inbound isolation.",
+            DateTimeOffset.UtcNow,
+            ["Restore the previous NSG association."],
+            VirtualMachineIsolationDirection.Inbound);
+
+        Assert.NotNull(notification);
+        Assert.Contains("deny-all inbound NSGs", notification.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outbound", notification.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void VirtualMachineOutboundNotificationDoesNotClaimInboundDenial()
+    {
+        var factory = CreateFactory(enabled: true, recipients: ["soc@example.cn"]);
+
+        var notification = factory.TryCreate(
+            Guid.NewGuid(),
+            IsolationOperationStatus.Isolated,
+            "vm-test",
+            "INC-42",
+            "/subscriptions/test/resourceGroups/lab/providers/Microsoft.Compute/virtualMachines/vm-test",
+            "NotApplicable",
+            "ARM verified outbound isolation.",
+            DateTimeOffset.UtcNow,
+            ["Restore the previous NSG association."],
+            VirtualMachineIsolationDirection.Outbound);
+
+        Assert.NotNull(notification);
+        Assert.Contains("deny-all outbound NSGs", notification.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("inbound", notification.Body, StringComparison.Ordinal);
+    }
+
     private static IsolationNotificationFactory CreateFactory(
         bool enabled,
         string[] recipients,

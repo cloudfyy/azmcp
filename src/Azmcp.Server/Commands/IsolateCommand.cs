@@ -331,7 +331,7 @@ public sealed class IsolateCommand(
             ? "Virtual Machine"
             : "Web App or Function App";
         var methodDescription = targetResourceType == IsolationTargetType.VirtualMachine
-            ? "attaching deny-all inbound and outbound NSGs to every NIC"
+            ? "attaching direction-specific deny-all NSGs to every NIC (inbound by default; outbound or both when explicitly requested)"
             : "setting publicNetworkAccess to Disabled";
         var unsupportedDescription = targetResourceType == IsolationTargetType.AppService
             ? "ASE-hosted apps are not supported. "
@@ -405,6 +405,12 @@ public sealed class IsolateCommand(
                         "selectedResourceId": {
                           "type": "string",
                           "description": "Exact resource ID selected from the candidates supported by this tool."
+                                                },
+                                                "networkDirection": {
+                                                    "type": "string",
+                                                    "description": "Virtual Machine only. Defaults to inbound. Choose outbound for egress-only denial; use both only when the user explicitly requests all traffic or full isolation.",
+                                                    "enum": ["inbound", "outbound", "both"],
+                                                    "default": "inbound"
                         }
                       },
                       "required": ["action", "target", "ticket"],

@@ -332,8 +332,13 @@ public sealed class IsolationServiceTests
         await repository.DidNotReceiveWithAnyArgs().CreatePreviewAsync(null!, CancellationToken.None);
     }
 
-    [Fact]
-    public async Task VirtualMachinePreviewPersistsNicBaselineAndManualRollbackCommands()
+    [Theory]
+    [InlineData(null, VirtualMachineIsolationDirection.Inbound)]
+    [InlineData(VirtualMachineIsolationDirection.Outbound, VirtualMachineIsolationDirection.Outbound)]
+    [InlineData(VirtualMachineIsolationDirection.Both, VirtualMachineIsolationDirection.Both)]
+    public async Task VirtualMachinePreviewPersistsDirectionNicBaselineAndManualRollbackCommands(
+        string? requestedDirection,
+        string expectedDirection)
     {
         var virtualMachineExecutor = Substitute.For<IVirtualMachineIsolationExecutor>();
         var (service, repository, _) = CreateService(virtualMachineExecutor: virtualMachineExecutor);
@@ -364,7 +369,11 @@ public sealed class IsolationServiceTests
             .Returns(Task.CompletedTask);
 
         var result = await service.ExecuteAsync(
-            Preview() with { Target = VirtualMachineResourceId },
+            Preview() with
+            {
+                Target = VirtualMachineResourceId,
+                NetworkDirection = requestedDirection
+            },
             Actor,
             TestContext.Current.CancellationToken);
 
@@ -372,6 +381,24 @@ public sealed class IsolationServiceTests
         Assert.Equal("networkInterfaces[*].properties.networkSecurityGroup.id", result.Plan!.Field);
         Assert.Equal(IsolationTargetType.VirtualMachine, stored!.TargetResourceType);
         Assert.NotNull(stored.BaselineStateJson);
+        var storedBaseline = System.Text.Json.JsonSerializer.Deserialize(
+            stored.BaselineStateJson,
+            AzmcpJsonContext.Default.VirtualMachineBaseline);
+        Assert.Equal(expectedDirection, storedBaseline!.NetworkDirection);
+        if (expectedDirection == VirtualMachineIsolationDirection.Both)
+        {
+            Assert.Contains("deny-all inbound and outbound NSGs", result.Plan.ProposedValue, StringComparison.Ordinal);
+        }
+        else if (expectedDirection == VirtualMachineIsolationDirection.Inbound)
+        {
+            Assert.Contains("deny-all inbound NSGs", result.Plan.ProposedValue, StringComparison.Ordinal);
+            Assert.DoesNotContain("outbound", result.Plan.ProposedValue, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains("deny-all outbound NSGs", result.Plan.ProposedValue, StringComparison.Ordinal);
+            Assert.DoesNotContain("inbound", result.Plan.ProposedValue, StringComparison.Ordinal);
+        }
         Assert.Contains(result.ManualRollbackSteps,
             step => step.Contains(originalNsgId, StringComparison.Ordinal));
         Assert.Contains(result.ManualRollbackSteps,
@@ -388,7 +415,7 @@ public sealed class IsolationServiceTests
             IsolationTargetType.VirtualMachine);
 
         Assert.Equal("networkInterfaces[*].properties.networkSecurityGroup.id", approval.Plan!.Field);
-        Assert.Contains("deny-all inbound/outbound NSGs", approval.Plan.ProposedValue, StringComparison.Ordinal);
+        Assert.Equal(result.Plan.ProposedValue, approval.Plan!.ProposedValue);
     }
 
     [Fact]

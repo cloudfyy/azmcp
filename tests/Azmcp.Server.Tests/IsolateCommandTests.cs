@@ -194,6 +194,26 @@ public sealed class IsolateCommandTests
             .TryGetProperty("operations", out _));
     }
 
+    [Fact]
+    public void VirtualMachineToolDefinitionDefaultsNetworkDirectionToInbound()
+    {
+        var tool = IsolateCommand.CreateToolDefinition(IsolationTargetType.VirtualMachine);
+        var direction = tool.InputSchema
+            .GetProperty("oneOf")[0]
+            .GetProperty("properties")
+            .GetProperty("networkDirection");
+
+        Assert.Equal("inbound", direction.GetProperty("default").GetString());
+        Assert.Equal(
+            [
+                VirtualMachineIsolationDirection.Inbound,
+                VirtualMachineIsolationDirection.Outbound,
+                VirtualMachineIsolationDirection.Both
+            ],
+            direction.GetProperty("enum").EnumerateArray().Select(value => value.GetString()));
+        Assert.Contains("egress-only", direction.GetProperty("description").GetString(), StringComparison.Ordinal);
+    }
+
     private static IsolateCommand CreateCommand(
         IIsolationService service,
         IIsolationCallerContext caller,

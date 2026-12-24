@@ -14,6 +14,20 @@ To create approved Web App and Function App lab targets, follow the
 For a business and engineering overview of the repository, start with the
 [project map](docs/project-map/README.md).
 
+For the verified end-to-end execution order—from identities and infrastructure through PostgreSQL,
+Runbook publication, App Service deployment, MCP authentication, and multi-turn AI acceptance—see
+the [Chinese deployment and acceptance guide](docs/azmcp-end-to-end-deployment-and-acceptance.zh-CN.md).
+
+For reproducible local GitHub Copilot CLI turns and the caller/managed-identity authentication
+model, see the [local multi-turn test guide](docs/copilot-cli-local-multiturn-test.zh-CN.md) and
+the [authentication chain and local console guide](docs/mcp-authentication-chain-and-local-console.zh-CN.md).
+The companion graphical VS Code client is in
+[`tools/vscode-azmcp-local-console`](tools/vscode-azmcp-local-console/README.md).
+
+For the detailed 2026-12-24 Azure China 21V lab evidence, see the
+[control-plane and inventory acceptance record](docs/acceptance/2026-12-24-21v-control-plane-and-inventory.md)
+and the [MCP end-to-end acceptance record](docs/acceptance/2026-12-24-21v-mcp-end-to-end.md).
+
 For MCP users, start with the Chinese [user getting-started guide](docs/mcp-user-getting-started.md),
 then follow the fictional [chat SOP](docs/mcp-chat-sop.md) to exercise tool discovery, preview,
 approval, status, cancellation, query, App Service isolation, and VM isolation safely.
@@ -86,6 +100,8 @@ Before deploying, create or reconcile the MCP server Entra registration with
 ID required by the Bicep parameter file.
 After deploying the control App Service, configure its managed-identity database role and grants
 using the [PostgreSQL control principal guide](docs/postgres-control-principal.md).
+For fresh initialization, destructive cleanup, verification, and rebuild procedures in Chinese,
+see the [PostgreSQL initialization and cleanup guide](docs/postgres-initialization-cleanup.zh-CN.md).
 
 An MCP HTTP client connects to:
 

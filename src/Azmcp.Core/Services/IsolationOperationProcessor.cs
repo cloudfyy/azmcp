@@ -204,6 +204,7 @@ public sealed class IsolationOperationProcessor(
 
         if (plannedBaseline is null
             || plannedBaseline.NetworkInterfaces.Length == 0
+            || !VirtualMachineIsolationDirection.IsKnown(plannedBaseline.NetworkDirection)
             || !AzureResourceId.Normalize(plannedBaseline.ResourceId).Equals(
                 AzureResourceId.Normalize(operation.ResourceId),
                 StringComparison.Ordinal))
@@ -265,7 +266,7 @@ public sealed class IsolationOperationProcessor(
                 await CompleteAsync(
                     operation,
                     IsolationOperationStatus.Isolated,
-                    $"ARM already verifies deny-all NSGs on all {plannedBaseline.NetworkInterfaces.Length} NIC(s); no duplicate association update was attempted.",
+                    $"ARM already verifies deny-all {VirtualMachineIsolationDirection.Describe(plannedBaseline.NetworkDirection)} NSGs on all {plannedBaseline.NetworkInterfaces.Length} NIC(s); no duplicate association update was attempted.",
                     cancellationToken);
                 return;
             }
@@ -365,7 +366,7 @@ public sealed class IsolationOperationProcessor(
                 await CompleteAsync(
                     operation,
                     IsolationOperationStatus.Isolated,
-                    $"ARM readback verified deny-all NSGs on all {plannedBaseline.NetworkInterfaces.Length} NIC(s).",
+                    $"ARM readback verified deny-all {VirtualMachineIsolationDirection.Describe(plannedBaseline.NetworkDirection)} NSGs on all {plannedBaseline.NetworkInterfaces.Length} NIC(s).",
                     cancellationToken);
                 return;
             }
@@ -404,7 +405,7 @@ public sealed class IsolationOperationProcessor(
                 await CompleteAsync(
                     operation,
                     IsolationOperationStatus.Isolated,
-                    $"NIC update reported {SafeError(writeException)}, but ARM verified deny-all NSGs on every NIC.",
+                    $"NIC update reported {SafeError(writeException)}, but ARM verified deny-all {VirtualMachineIsolationDirection.Describe(plannedBaseline.NetworkDirection)} NSGs on every NIC.",
                     cancellationToken);
                 return;
             }

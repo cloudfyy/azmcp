@@ -139,4 +139,8 @@ these tools.
 | Inventory Runbook tests | Runbook parser, self-tests, and Bicep compile |
 | `dotnet format .\Azmcp.slnx --verify-no-changes --no-restore` | Must pass |
 | Framework-dependent Windows App Service publish | Must pass and include `.dll`, `.runtimeconfig.json`, `appsettings.json`, and `web.config` |
-| Live Azure deployment or isolation write | Not performed; requires explicit approval and environment configuration |
+| Live Azure deployment or isolation write | Verified in the approved Azure China 21V lab; see the linked acceptance records |
+
+The live evidence is environment-specific and does not replace the offline gates above. See the
+[control-plane and inventory record](acceptance/2026-12-24-21v-control-plane-and-inventory.md) and
+[MCP end-to-end record](acceptance/2026-12-24-21v-mcp-end-to-end.md) for the actual scope and exclusions.

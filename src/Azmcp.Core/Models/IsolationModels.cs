@@ -36,7 +36,27 @@ public sealed record AppServiceBaseline(
 public sealed record VirtualMachineBaseline(
     string ResourceId,
     string Hash,
-    VirtualMachineNicBaseline[] NetworkInterfaces);
+    VirtualMachineNicBaseline[] NetworkInterfaces,
+    string NetworkDirection = VirtualMachineIsolationDirection.Both);
+
+public static class VirtualMachineIsolationDirection
+{
+    public const string Inbound = "inbound";
+    public const string Outbound = "outbound";
+    public const string Both = "both";
+
+    public static bool IsKnown(string value) =>
+        value is Inbound or Outbound or Both;
+
+    public static string Describe(string value) =>
+        value switch
+        {
+            Inbound => "inbound",
+            Outbound => "outbound",
+            Both => "inbound and outbound",
+            _ => throw new InvalidOperationException("The VM isolation network direction is invalid.")
+        };
+}
 
 public sealed record VirtualMachineNicBaseline(
     string ResourceId,
