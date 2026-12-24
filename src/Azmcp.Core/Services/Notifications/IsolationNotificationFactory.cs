@@ -14,7 +14,9 @@ public sealed class IsolationNotificationFactory(IsolationSettings settings)
         string outcome,
         DateTimeOffset completedAt,
         string[] manualRollbackSteps,
-        string? networkDirection = null)
+        string? networkDirection = null,
+        string? targetResourceType = null,
+        string? hostname = null)
     {
         var notification = settings.Notification;
         if (notification is null
@@ -28,11 +30,13 @@ public sealed class IsolationNotificationFactory(IsolationSettings settings)
         var subject = string.IsNullOrWhiteSpace(notification.SubjectPrefix)
             ? $"{status}: {subjectTicket}"
             : $"{notification.SubjectPrefix} {status}: {subjectTicket}";
-        var requestedAction = publicNetworkAccessBefore.Equals(
-            "NotApplicable",
-            StringComparison.Ordinal)
-                ? $"Attach deny-all {VirtualMachineIsolationDirection.Describe(networkDirection ?? VirtualMachineIsolationDirection.Both)} NSGs to every Virtual Machine NIC."
-                : $"Change {resourceId} from publicNetworkAccess={publicNetworkAccessBefore} to Disabled.";
+        var requestedAction = targetResourceType switch
+        {
+            IsolationTargetType.ApplicationGateway => $"Block HTTP(S) requests matching the exact hostname {hostname} through this gateway's WAF policy.",
+            IsolationTargetType.VirtualMachine or null when publicNetworkAccessBefore == "NotApplicable" =>
+                $"Attach deny-all {VirtualMachineIsolationDirection.Describe(networkDirection ?? VirtualMachineIsolationDirection.Both)} NSGs to every Virtual Machine NIC.",
+            _ => $"Change {resourceId} from publicNetworkAccess={publicNetworkAccessBefore} to Disabled."
+        };
         var body = $$"""
             Emergency isolation operation completed.
 

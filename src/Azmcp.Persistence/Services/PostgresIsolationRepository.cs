@@ -329,7 +329,11 @@ public sealed class PostgresIsolationRepository(
                             FROM isolation.operations active
                             WHERE active.resource_id = operation.resource_id
                               AND active.operation_id <> operation.operation_id
-                              AND active.status IN ('Running', 'Verifying')
+                              AND (active.status IN ('Running', 'Verifying')
+                                   OR (active.target_resource_type = 'ApplicationGateway'
+                                       AND active.status = 'ManualRequired'
+                                       AND active.verifying_at IS NOT NULL
+                                       AND active.waf_write_reconciled_at IS NULL))
                           )
                     ORDER BY
                         CASE WHEN operation.status = 'Queued' THEN 1 ELSE 0 END,
@@ -370,7 +374,11 @@ public sealed class PostgresIsolationRepository(
                             FROM isolation.operations
                             WHERE resource_id = @resourceId
                               AND operation_id <> @operationId
-                              AND status IN ('Running', 'Verifying')
+                              AND (status IN ('Running', 'Verifying')
+                                   OR (target_resource_type = 'ApplicationGateway'
+                                       AND status = 'ManualRequired'
+                                       AND verifying_at IS NOT NULL
+                                       AND waf_write_reconciled_at IS NULL))
                         )
                         """;
                     active.Parameters.AddWithValue("resourceId", operation.ResourceId);
@@ -391,7 +399,7 @@ public sealed class PostgresIsolationRepository(
                         UPDATE isolation.operations
                         SET status = 'Running',
                             started_at = COALESCE(started_at, now()),
-                            verifying_at = NULL,
+                            verifying_at = CASE WHEN target_resource_type = 'ApplicationGateway' THEN verifying_at ELSE NULL END,
                             lease_owner = @leaseOwner,
                             lease_expires_at = @leaseExpiresAt,
                             attempt_count = attempt_count + 1,
@@ -409,7 +417,8 @@ public sealed class PostgresIsolationRepository(
                     {
                         Status = IsolationOperationStatus.Running,
                         StartedAt = operation.StartedAt ?? DateTimeOffset.UtcNow,
-                        VerifyingAt = null,
+                        VerifyingAt = operation.TargetResourceType == IsolationTargetType.ApplicationGateway
+                            ? operation.VerifyingAt : null,
                         AttemptCount = attemptCount,
                         NextAttemptAt = null,
                         LastError = null,
@@ -450,6 +459,7 @@ public sealed class PostgresIsolationRepository(
             WHERE operation_id = @operationId
               AND status = 'Running'
               AND lease_owner = @leaseOwner
+                            AND lease_expires_at > now()
             """;
         command.Parameters.AddWithValue("operationId", operationId);
         command.Parameters.AddWithValue("leaseOwner", leaseOwner);
@@ -480,9 +490,10 @@ public sealed class PostgresIsolationRepository(
             WHERE operation_id = @operationId
               AND status IN ('Running', 'Verifying')
               AND lease_owner = @leaseOwner
+                            AND lease_expires_at > now()
             RETURNING target, ticket, resource_id, completed_at, status, outcome,
                       public_network_access_before, manual_rollback_steps::text,
-                      baseline_state::text
+                      baseline_state::text, target_resource_type, hostname
             """;
         command.Parameters.AddWithValue("operationId", operationId);
         command.Parameters.AddWithValue("leaseOwner", leaseOwner);
@@ -529,6 +540,7 @@ public sealed class PostgresIsolationRepository(
             WHERE operation_id = @operationId
               AND status IN ('Running', 'Verifying')
               AND lease_owner = @leaseOwner
+                            AND lease_expires_at > now()
             """;
         command.Parameters.AddWithValue("operationId", operationId);
         command.Parameters.AddWithValue("leaseOwner", leaseOwner);
@@ -592,7 +604,9 @@ public sealed class PostgresIsolationRepository(
             completion.Outcome,
             completion.CompletedAt,
             completion.ManualRollbackSteps,
-            completion.NetworkDirection);
+            completion.NetworkDirection,
+            completion.TargetResourceType,
+            completion.Hostname);
         if (notification is null)
         {
             return;
@@ -634,7 +648,8 @@ public sealed class PostgresIsolationRepository(
             reader.GetString(7),
             AzmcpJsonContext.Default.StringArray)
             ?? throw new InvalidOperationException("Stored manual rollback steps are invalid.");
-        var networkDirection = reader.GetString(6).Equals("NotApplicable", StringComparison.Ordinal)
+        var targetType = reader.GetString(9);
+        var networkDirection = targetType == IsolationTargetType.VirtualMachine
             ? ReadNetworkDirection(reader.GetString(8))
             : null;
         return new CompletionRow(
@@ -646,7 +661,9 @@ public sealed class PostgresIsolationRepository(
             reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
             reader.GetString(6),
             rollbackSteps,
-            networkDirection);
+            networkDirection,
+            targetType,
+            reader.IsDBNull(10) ? null : reader.GetString(10));
     }
 
     private static string ReadNetworkDirection(string baselineStateJson)
@@ -676,5 +693,7 @@ public sealed class PostgresIsolationRepository(
         string Outcome,
         string PublicNetworkAccessBefore,
         string[] ManualRollbackSteps,
-        string? NetworkDirection);
+        string? NetworkDirection,
+        string TargetResourceType,
+        string? Hostname);
 }

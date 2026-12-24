@@ -23,6 +23,7 @@ public sealed class IsolateCommand(
 {
     public const string AppServiceToolName = "isolate_web_or_function_app";
     public const string VirtualMachineToolName = "isolate_virtual_machine";
+    public const string GatewayWafToolName = "isolate_application_gateway_hostname";
     public const string LegacyAppServiceToolName = "isolate";
 
     public ValueTask<CallToolResult> CallToolAsync(
@@ -58,6 +59,12 @@ public sealed class IsolateCommand(
             }
 
             var arguments = IsolateOptions.Parse(request!.Arguments);
+            if (targetResourceType == IsolationTargetType.ApplicationGateway
+                && !settings.GatewayWafEnabled && arguments.Action is "preview" or "confirm")
+            {
+                throw new ToolInputException("Application Gateway hostname isolation is not enabled.", 503);
+            }
+
             var actorId = callerContext.GetRequiredCallerId();
             var mrtrDecision = TryResolveMrtrApproval(request!, arguments);
             if (mrtrDecision == ElicitationDecision.Accepted)
@@ -327,16 +334,17 @@ public sealed class IsolateCommand(
     public static Tool CreateToolDefinition(string targetResourceType)
     {
         var toolName = GetToolName(targetResourceType);
-        var targetDescription = targetResourceType == IsolationTargetType.VirtualMachine
-            ? "Virtual Machine"
-            : "Web App or Function App";
-        var methodDescription = targetResourceType == IsolationTargetType.VirtualMachine
-            ? "attaching direction-specific deny-all NSGs to every NIC (inbound by default; outbound or both when explicitly requested)"
-            : "setting publicNetworkAccess to Disabled";
-        var unsupportedDescription = targetResourceType == IsolationTargetType.AppService
-            ? "ASE-hosted apps are not supported. "
-            : string.Empty;
-        return new Tool
+        var isWaf = targetResourceType == IsolationTargetType.ApplicationGateway;
+        var (targetDescription, methodDescription, unsupportedDescription) = targetResourceType switch
+        {
+            IsolationTargetType.VirtualMachine => ("Virtual Machine",
+                "attaching direction-specific deny-all NSGs to every NIC (inbound by default; outbound or both when explicitly requested)", ""),
+            IsolationTargetType.ApplicationGateway => ("Application Gateway WAF v2 hostname",
+                "adding an exact HTTP Host block to an approved, exclusive WAF policy without stopping the gateway",
+                "IP and gateway ID only locate the gateway; supply the exact hostname separately. No source-IP block, path-only block, or whole-gateway isolation. "),
+            _ => ("Web App or Function App", "setting publicNetworkAccess to Disabled", "ASE-hosted apps are not supported. ")
+        };
+        var tool = new Tool
         {
             Name = toolName,
             Description = $"""
@@ -355,8 +363,8 @@ public sealed class IsolateCommand(
             and atomically cancels only unexpired PendingApproval or Queued operations. action=query
             searches the caller's own operations by IP address, hostname, or exact resource ID and
             returns a flat operations array suitable for table display.
-            The worker rechecks the ARM baseline before changing publicNetworkAccess or attaching
-            VM isolation NSGs, then verifies the result with ARM readback. It never executes rollback.
+            The worker rechecks the ARM baseline before writing, then verifies configuration with ARM readback.
+            It never executes rollback.
             """,
             Annotations = new ToolAnnotations
             {
@@ -504,6 +512,18 @@ public sealed class IsolateCommand(
                 AzmcpJsonContext.Default.IsolateResult.GetJsonSchemaAsNode(),
                 AzmcpJsonContext.Default.JsonNode)
         };
+            if (isWaf)
+            {
+                var schema = System.Text.Json.Nodes.JsonNode.Parse(tool.InputSchema.GetRawText())!;
+                var properties = schema["oneOf"]![0]!["properties"]!.AsObject();
+                properties.Remove("port");
+                properties.Remove("path");
+                properties.Remove("networkDirection");
+                properties["hostname"]!["description"] = "Exact lowercase DNS name to block; required for IP or gateway ID targets. Must equal target if target is a hostname.";
+                tool.InputSchema = JsonSerializer.SerializeToElement(schema, AzmcpJsonContext.Default.JsonNode);
+            }
+
+            return tool;
     }
 
     public static string GetToolName(string targetResourceType) =>
@@ -511,6 +531,7 @@ public sealed class IsolateCommand(
         {
             IsolationTargetType.AppService => AppServiceToolName,
             IsolationTargetType.VirtualMachine => VirtualMachineToolName,
+            IsolationTargetType.ApplicationGateway => GatewayWafToolName,
             _ => throw new ArgumentOutOfRangeException(nameof(targetResourceType))
         };
 
@@ -520,6 +541,7 @@ public sealed class IsolateCommand(
         {
             AppServiceToolName => IsolationTargetType.AppService,
             VirtualMachineToolName => IsolationTargetType.VirtualMachine,
+            GatewayWafToolName => IsolationTargetType.ApplicationGateway,
             LegacyAppServiceToolName => IsolationTargetType.AppService,
             _ => string.Empty
         };

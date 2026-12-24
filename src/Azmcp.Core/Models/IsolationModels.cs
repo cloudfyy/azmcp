@@ -69,6 +69,7 @@ public static class IsolationTargetType
 {
     public const string AppService = "AppService";
     public const string VirtualMachine = "VirtualMachine";
+    public const string ApplicationGateway = "ApplicationGateway";
 }
 
 public sealed record IsolationPreviewPlan(

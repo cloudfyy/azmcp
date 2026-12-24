@@ -23,7 +23,30 @@ public static partial class AzureResourceId
         && VirtualMachinePattern().IsMatch(value.TrimEnd('/'));
 
     public static bool TryValidateIsolationTarget(string value) =>
-        TryValidateWebSite(value) || TryValidateVirtualMachine(value);
+        TryValidateWebSite(value) || TryValidateVirtualMachine(value) || TryValidateApplicationGateway(value);
+
+    public static bool TryValidateApplicationGateway(string value) =>
+        IsTopLevelNetworkResource(value, "applicationGateways");
+
+    public static bool TryValidateGatewayWafPolicy(string value) =>
+        IsTopLevelNetworkResource(value, "applicationGatewayWebApplicationFirewallPolicies");
+
+    private static bool IsTopLevelNetworkResource(string value, string type)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !value.StartsWith('/'))
+        {
+            return false;
+        }
+
+        var parts = value.TrimEnd('/').Split('/');
+        return parts.Length == 9 && TryValidateArmResource(value)
+            && parts[6].Equals("Microsoft.Network", StringComparison.OrdinalIgnoreCase)
+            && parts[7].Equals(type, StringComparison.OrdinalIgnoreCase)
+            && parts[4].Length <= 90 && parts[8].Length <= 128
+            && parts[4].All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '(' or ')' or '-')
+            && parts[8].All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-')
+            && parts[4] is not ("." or "..") && parts[8] is not ("." or "..");
+    }
 
     public static bool TryValidateAppServiceSite(string value) =>
         TryValidateWebSite(value);

@@ -118,6 +118,9 @@ Never use an administrator role or a role shared by another application as a pro
 3. In the same application database, apply
    [`007-vm-isolation-baseline.sql`](../infra/postgres/007-vm-isolation-baseline.sql) for VM
    isolation support.
+4. Before deploying the WAF-capable isolation worker, even with the WAF tool disabled, apply
+   [`008-application-gateway-waf.sql`](../infra/postgres/008-application-gateway-waf.sql) after `007`.
+   Follow the [WAF rollout and acceptance guide](application-gateway-waf-isolation.md).
 
 No seed data is required. The baseline replaces migrations `000`–`006` and their separate
 grants. An existing database already migrated through `006` does not need the baseline or a

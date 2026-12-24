@@ -192,8 +192,10 @@ operations. A separate MCP client registration must request/consent to the deleg
 receive assignments for the application roles.
 
 For a fresh database, follow the [PostgreSQL initialization guide](postgres-control-principal.md)
-to create both managed-identity principals, initialize the schema and grants, and apply migration
-[`007`](../infra/postgres/007-vm-isolation-baseline.sql). The guide also covers existing databases
+to create both managed-identity principals, initialize the schema and grants, and apply migrations
+[`007`](../infra/postgres/007-vm-isolation-baseline.sql) then
+[`008`](../infra/postgres/008-application-gateway-waf.sql) before starting the current worker,
+even if the WAF allowlist is empty. The guide also covers existing databases
 and optional destructive cleanup.
 The Chinese [PostgreSQL initialization and cleanup guide](postgres-initialization-cleanup.zh-CN.md)
 provides a step-by-step initialization, validation, reset, and rebuild runbook.

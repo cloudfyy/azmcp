@@ -144,6 +144,22 @@ public sealed class IsolationNotificationFactoryTests
         Assert.DoesNotContain("inbound", notification.Body, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void GatewayNotificationNamesExactHostAndWafScope()
+    {
+        var factory = CreateFactory(enabled: true, recipients: ["soc@example.cn"]);
+        var notification = factory.TryCreate(Guid.NewGuid(), IsolationOperationStatus.Isolated,
+            "203.0.113.10", "INC-42", "/subscriptions/test/resourceGroups/lab/providers/Microsoft.Network/applicationGateways/gw",
+            "WafRuleAbsent", "ARM verified the rule.", DateTimeOffset.UtcNow, ["Remove only the named WAF rule."],
+            targetResourceType: IsolationTargetType.ApplicationGateway, hostname: "target.example.test");
+
+        Assert.NotNull(notification);
+        Assert.Contains("target.example.test", notification.Body, StringComparison.Ordinal);
+        Assert.Contains("WAF policy", notification.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("publicNetworkAccess", notification.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("NSG", notification.Body, StringComparison.Ordinal);
+    }
+
     private static IsolationNotificationFactory CreateFactory(
         bool enabled,
         string[] recipients,

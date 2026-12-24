@@ -11,6 +11,10 @@ used for VM operations. New clients should select the matching resource-specific
 endpoint itself remains `/mcp`.
 Clients do not download an executable; they configure an HTTP MCP URL and OAuth authentication.
 
+An optional third tool, [`isolate_application_gateway_hostname`](application-gateway-waf-isolation.md),
+blocks one exact hostname through a qualified WAF v2 policy. It is disabled by default and
+requires migration `008`, approved policy IDs, scoped permissions, and real-cloud acceptance.
+
 The implementation does not deploy the control App Service or grant Azure write permission. The repository
 contains the application integration, SQL migration, tests, and App Service-compatible
 `web.config`; infrastructure activation remains a separately approved deployment.

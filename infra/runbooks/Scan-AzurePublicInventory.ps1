@@ -596,6 +596,54 @@ function Find-PublicIpReference {
     }
 }
 
+function Add-ApplicationGatewayListenerMappings {
+    param(
+        [System.Collections.Generic.Dictionary[string, object]] $Index,
+        [System.Collections.Generic.Dictionary[string, string]] $PublicIpIndex,
+        [object] $Gateway,
+        [DateTimeOffset] $ObservedAt
+    )
+
+    $frontendIps = [System.Collections.Generic.Dictionary[string, string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($frontend in @(Get-ObjectValue $Gateway @('properties', 'frontendIPConfigurations'))) {
+        $frontendId = [string] (Get-ObjectValue $frontend @('id'))
+        $publicIpId = [string] (Get-ObjectValue $frontend @('properties', 'publicIPAddress', 'id'))
+        if ($frontendId -and $PublicIpIndex.ContainsKey($publicIpId)) {
+            $frontendIps[$frontendId] = $PublicIpIndex[$publicIpId]
+        }
+    }
+
+    $listeners = @(Get-ObjectValue $Gateway @('properties', 'httpListeners'))
+    for ($i = 0; $i -lt $listeners.Count; $i++) {
+        $listener = $listeners[$i]
+        $frontendId = [string] (Get-ObjectValue $listener @('properties', 'frontendIPConfiguration', 'id'))
+        if (-not $frontendIps.ContainsKey($frontendId)) {
+            continue
+        }
+
+        $names = @(Get-ObjectValue $listener @('properties', 'hostName')) +
+            @(Get-ObjectValue $listener @('properties', 'hostNames'))
+        foreach ($name in $names) {
+            # Only literal DNS names are evidence; do not extract hosts from URLs or expand wildcards.
+            if ($name -isnot [string] -or $name.Length -gt 254 -or
+                $name -notmatch '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.?\z' -or
+                (Test-IpAddress $name.TrimEnd('.')) -or $name.TrimEnd('.').Length -gt 253) {
+                continue
+            }
+            # This is listener configuration evidence, not reachability or isolation authorization.
+            Add-InventoryMapping -Index $Index `
+                -SubscriptionId ([string] $Gateway.subscriptionId) `
+                -ResourceId ([string] $Gateway.id) `
+                -ResourceType ([string] $Gateway.type) `
+                -ResourceName ([string] $Gateway.name) `
+                -IpAddress $frontendIps[$frontendId] -HostName $name `
+                -IngressPath "$.httpListeners[$i].properties" `
+                -EvidenceSource 'arg-application-gateway-listener-hostname' -ObservedAt $ObservedAt
+        }
+    }
+}
+
 function Add-Candidate {
     param(
         [System.Collections.Generic.Dictionary[string, object]] $Candidates,
@@ -960,8 +1008,15 @@ function Invoke-InventoryScan {
         $vmOwnerIndex[$nicId].Add($vmInterface)
     }
 
+    $publicIpIndex = [System.Collections.Generic.Dictionary[string, string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase)
     foreach ($address in $data.PublicIps) {
         $resourceType = [string] $address.type
+        if ($resourceType -ieq 'microsoft.network/publicipaddresses' -and $address.ipAddress -and
+            (Test-IpAddress ([string] $address.ipAddress)) -and
+            -not (Test-PrivateIpAddress ([string] $address.ipAddress))) {
+            $publicIpIndex[[string] $address.id] = [string] $address.ipAddress
+        }
         $ips = [System.Collections.Generic.List[string]]::new()
         foreach ($scalar in @(Expand-StringValue $address.allocatedAddresses '$.allocatedAddresses')) {
             $candidate = $scalar.Value
@@ -1014,6 +1069,13 @@ function Invoke-InventoryScan {
                     -IngressPath 'properties.ipConfiguration.id' `
                     -EvidenceSource 'arg-public-ip-attachment' -ObservedAt $observedAt
             }
+        }
+    }
+
+    foreach ($gateway in $data.Owners) {
+        if ($gateway.type -ieq 'microsoft.network/applicationgateways') {
+            Add-ApplicationGatewayListenerMappings -Index $mappingIndex `
+                -PublicIpIndex $publicIpIndex -Gateway $gateway -ObservedAt $observedAt
         }
     }
 

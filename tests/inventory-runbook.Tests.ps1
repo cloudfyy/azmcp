@@ -1,5 +1,7 @@
 #Requires -Version 7
 
+param([switch] $RunbookOnly)
+
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -41,6 +43,123 @@ if ($selfTestOutput -notcontains 'Runbook self-tests passed.') {
     throw 'The inventory Runbook self-test failed.'
 }
 
+function Test-ApplicationGatewayListenerInventory {
+    # Load functions without entering the live Runbook path, then replace every I/O boundary.
+    $null = . $runbook -SelfTest
+    $networkId = '/subscriptions/example/resourceGroups/rg/providers/Microsoft.Network'
+    $gatewayId = "$networkId/applicationGateways/gateway"
+    $otherOwnerId = "$networkId/loadBalancers/other"
+    $publicIpId = "$networkId/publicIPAddresses/frontend"
+    $secondPublicIpId = "$networkId/publicIPAddresses/second"
+    $publicFrontend = "$gatewayId/frontendIPConfigurations/public"
+    $secondFrontend = "$gatewayId/frontendIPConfigurations/second"
+    $privateFrontend = "$gatewayId/frontendIPConfigurations/private"
+    $unresolvedFrontend = "$gatewayId/frontendIPConfigurations/unresolved"
+    $ip = '20.0.0.1'
+    $secondIp = '20.0.0.2'
+    $fixtures = @{
+        PublicIps = @(
+            @{ id = $publicIpId; name = 'frontend'; type = 'microsoft.network/publicipaddresses';
+                subscriptionId = 'example'; ipAddress = $ip; prefix = ''; allocatedAddresses = @(); fqdn = ''; attachmentId = '' }
+            @{ id = $secondPublicIpId; name = 'second'; type = 'microsoft.network/publicipaddresses';
+                subscriptionId = 'example'; ipAddress = $secondIp; prefix = ''; allocatedAddresses = @(); fqdn = ''; attachmentId = '' }
+        )
+        Owners = @(
+            @{
+                id = $gatewayId; name = 'gateway'; type = 'microsoft.network/applicationgateways'; subscriptionId = 'example'
+                properties = @{
+                    frontendIPConfigurations = @(
+                        @{ id = $publicFrontend; properties = @{ publicIPAddress = @{ id = $publicIpId.ToUpperInvariant() } } }
+                        @{ id = $secondFrontend; properties = @{ publicIPAddress = @{ id = $secondPublicIpId } } }
+                        @{ id = $privateFrontend; properties = @{ privateIPAddress = '10.0.0.5' } }
+                        @{ id = $unresolvedFrontend; properties = @{ publicIPAddress = @{ id = "$networkId/publicIPAddresses/missing" } } }
+                    )
+                    httpListeners = @(
+                        @{ properties = @{ frontendIPConfiguration = @{ id = $publicFrontend.ToUpperInvariant() };
+                                protocol = 'Https'; hostName = 'Exact.Example.COM.';
+                                hostNames = @('exact.example.com', 'alias.example.com', '*.example.com', 'app?.example.com',
+                                    'https://url.example.com/path', 'bad-.example.com', $ip) } }
+                        @{ properties = @{ frontendIPConfiguration = @{ id = $secondFrontend };
+                                protocol = 'Http'; hostNames = @('redirect-source.example.com') } }
+                        @{ properties = @{ frontendIPConfiguration = @{ id = $privateFrontend }; hostName = 'private.example.com' } }
+                        @{ properties = @{ frontendIPConfiguration = @{ id = $unresolvedFrontend }; hostName = 'unresolved.example.com' } }
+                        @{ properties = @{ frontendIPConfiguration = @{ id = "$gatewayId/frontendIPConfigurations/missing" };
+                                hostName = 'unbound.example.com' } }
+                        @{ properties = @{ frontendIPConfiguration = @{ id = $publicFrontend }; protocol = 'Http' } }
+                        @{ properties = @{ frontendIPConfiguration = @{ id = $publicFrontend }; hostName = 'single.example.com' } }
+                    )
+                    redirectConfigurations = @(@{ properties = @{ targetUrl = 'https://redirect-target.example.com/' } })
+                    backendAddressPools = @(@{ properties = @{ backendAddresses = @(@{ fqdn = 'backend.example.com' }) } })
+                }
+            }
+            @{
+                id = $otherOwnerId; name = 'other'; type = 'microsoft.network/loadbalancers'; subscriptionId = 'example'
+                properties = @{ frontendIPConfigurations = @(@{ properties = @{ publicIPAddress = @{ id = $publicIpId } } }) }
+            }
+        )
+    }
+
+    function Invoke-ArmRequest {
+        param($ArmEndpoint, $Uri)
+        if ($Uri -cne '/providers/Microsoft.Management/managementGroups/offline?api-version=2021-04-01') {
+            throw "Unexpected ARM request in offline fixture: $Uri"
+        }
+        @{ name = 'offline'; properties = @{ tenantId = 'tenant' } }
+    }
+    function Invoke-ResourceGraph {
+        param($ArmEndpoint, $ManagementGroupIdList, $Query)
+        foreach ($key in $script:Queries.Keys) {
+            if ($script:Queries[$key] -ceq $Query) {
+                if ($fixtures.ContainsKey($key)) {
+                    $fixtures[$key]
+                }
+                return
+            }
+        }
+        throw 'Unexpected Resource Graph query in offline fixture.'
+    }
+    function Resolve-InventoryHostName {
+        throw 'Configured listener mappings must not use DNS resolution.'
+    }
+    function Publish-InventoryGeneration {
+        param($PostgresHost, $PostgresDatabase, $PostgresTokenResource, $IdentityName,
+            $GenerationId, $StartedAt, $Mappings, $Logs)
+
+        $listenerRows = @($Mappings | Where-Object evidence_source -eq 'arg-application-gateway-listener-hostname')
+        $expected = @{
+            'exact.example.com' = @{ Ip = '20.0.0.1'; Listener = 0 }
+            'alias.example.com' = @{ Ip = '20.0.0.1'; Listener = 0 }
+            'redirect-source.example.com' = @{ Ip = '20.0.0.2'; Listener = 1 }
+            'single.example.com' = @{ Ip = '20.0.0.1'; Listener = 6 }
+        }
+        if ($listenerRows.Count -ne $expected.Count -or
+            @($Mappings | Where-Object hostname).Count -ne $expected.Count) {
+            throw 'Only distinct literal hostnames from listeners bound to known public IPs should be mapped.'
+        }
+        foreach ($name in $expected.Keys) {
+            $rows = @($listenerRows | Where-Object hostname -ceq $name)
+            if ($rows.Count -ne 1 -or $rows[0].resource_id -cne $gatewayId -or
+                $rows[0].ip_address -cne $expected[$name].Ip -or
+                $rows[0].ingress_path -cne ('$.httpListeners[{0}].properties' -f $expected[$name].Listener)) {
+                throw "Missing or incorrect Application Gateway listener evidence for ${name}: $(ConvertTo-Json -InputObject $rows -Compress)"
+            }
+        }
+        $ipOwners = @($Mappings | Where-Object { $_.evidence_source -eq 'arg-public-ip-owner' -and $_.ip_address -eq '20.0.0.1' })
+        if ($ipOwners.Count -ne 2 -or $ipOwners.resource_id -cnotcontains $gatewayId -or
+            $ipOwners.resource_id -cnotcontains $otherOwnerId) {
+            throw 'The existing shared IP owner rows should be preserved.'
+        }
+        'Verified Application Gateway listener inventory mappings.'
+    }
+
+    $scanOutput = Invoke-InventoryScan -ManagementGroupIdList 'offline' -ArmEndpoint 'https://offline.invalid/'
+    if ($scanOutput -notcontains 'Verified Application Gateway listener inventory mappings.') {
+        throw 'The offline scan did not validate its publication payload.'
+    }
+}
+
+Test-ApplicationGatewayListenerInventory
+
 $runbookSource = Get-Content -LiteralPath $runbook -Raw
 foreach ($expected in @(
         '[string] $ManagementGroupIds',
@@ -63,6 +182,11 @@ foreach ($prohibited in @(
 $help = Get-Help -Name $runbook -Full
 if (-not $help.Synopsis -or -not $help.Description) {
     throw 'The inventory Runbook is missing comment-based help.'
+}
+
+if ($RunbookOnly) {
+    Write-Output 'Inventory Runbook tests passed (Bicep checks skipped).'
+    return
 }
 
 $previousPreference = $PSNativeCommandUseErrorActionPreference

@@ -8,7 +8,8 @@ public sealed class IsolationOperationProcessor(
     IIsolationRepository repository,
     IAppServiceIsolationExecutor executor,
     IVirtualMachineIsolationExecutor virtualMachineExecutor,
-    ILogger<IsolationOperationProcessor> logger) : IIsolationOperationProcessor
+    ILogger<IsolationOperationProcessor> logger,
+    IGatewayWafIsolationExecutor? gatewayWaf = null) : IIsolationOperationProcessor
 {
     private const string Disabled = "Disabled";
 
@@ -26,7 +27,7 @@ public sealed class IsolationOperationProcessor(
         {
             await CompleteAsync(
                 operation,
-                IsolationOperationStatus.Failed,
+                FailureStatus(operation),
                 $"{protectionViolation} No isolation read or write was attempted.",
                 cancellationToken);
             return;
@@ -36,7 +37,7 @@ public sealed class IsolationOperationProcessor(
         {
             await CompleteAsync(
                 operation,
-                IsolationOperationStatus.Failed,
+                FailureStatus(operation),
                 $"Maximum worker attempts ({settings.WorkerMaxAttempts}) exceeded without verification.",
                 cancellationToken);
             return;
@@ -45,6 +46,19 @@ public sealed class IsolationOperationProcessor(
         if (operation.TargetResourceType == IsolationTargetType.VirtualMachine)
         {
             await ProcessVirtualMachineAsync(operation, cancellationToken);
+            return;
+        }
+
+        if (operation.TargetResourceType == IsolationTargetType.ApplicationGateway)
+        {
+            await ProcessGatewayWafAsync(operation, cancellationToken);
+            return;
+        }
+
+        if (operation.TargetResourceType != IsolationTargetType.AppService)
+        {
+            await CompleteAsync(operation, IsolationOperationStatus.ManualRequired,
+                "Unsupported persisted isolation target type; no write was attempted.", cancellationToken);
             return;
         }
 
@@ -183,6 +197,103 @@ public sealed class IsolationOperationProcessor(
             "PATCH returned success but ARM readback did not report publicNetworkAccess=Disabled.",
             cancellationToken);
     }
+
+    private async Task ProcessGatewayWafAsync(IsolationOperation operation, CancellationToken cancellationToken)
+    {
+        const int maxReadbackAttempts = 21;
+        var outcome = "The exact WAF hostname block could not be verified; reconcile manually and do not repeat confirm.";
+        var status = IsolationOperationStatus.ManualRequired;
+        try
+        {
+            var planned = IsolationService.ReadGatewayBaseline(operation);
+            settings.EnsureGatewayWafPolicyAllowed(planned.PolicyId);
+            var adapter = gatewayWaf ?? throw new InvalidOperationException("The WAF isolation executor is unavailable.");
+            var current = await adapter.ReadAsync(planned.GatewayId, planned.Hostname, false, cancellationToken);
+            if (!MatchesBlock(current, planned))
+            {
+                if (current != planned || operation.AttemptCount != 1)
+                {
+                    await CompleteAsync(operation, status,
+                        "WAF baseline drifted or this is a reclaimed operation; no write was attempted.", cancellationToken);
+                    return;
+                }
+
+                var verifyUntil = DateTimeOffset.UtcNow.AddSeconds(settings.WorkerLeaseDurationSeconds);
+                if (!await repository.BeginVerifyingAsync(operation.OperationId, operation.LeaseOwner!,
+                        verifyUntil, cancellationToken))
+                {
+                    return;
+                }
+
+                using var verification = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var remaining = verifyUntil - DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(500);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    await CompleteAsync(operation, status, "WAF verification lease elapsed before write; no write was attempted.", cancellationToken);
+                    return;
+                }
+
+                verification.CancelAfter(remaining);
+                var verifyToken = verification.Token;
+                try
+                {
+                    await adapter.ApplyAsync(planned, verifyToken);
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogWarning("WAF update requires readback. OperationId={OperationId} Error={Error}",
+                        operation.OperationId, SafeError(exception));
+                }
+
+                // An accepted policy PUT can leave the gateway or policy transiently Updating.
+                // Keep polling within the lease; never replay the accepted write.
+                for (var i = 0; i < maxReadbackAttempts; i++)
+                {
+                    try
+                    {
+                        current = await adapter.ReadAsync(planned.GatewayId, planned.Hostname, false, verifyToken);
+                        if (current.IsBlocked)
+                        {
+                            // A present block with a changed baseline is drift, not pending propagation.
+                            break;
+                        }
+                    }
+                    catch (Exception exception) when (!cancellationToken.IsCancellationRequested && i + 1 < maxReadbackAttempts)
+                    {
+                        logger.LogDebug("WAF readback pending. OperationId={OperationId} Error={Error}",
+                            operation.OperationId, SafeError(exception));
+                    }
+
+                    if (i + 1 < maxReadbackAttempts)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(3), verifyToken);
+                    }
+                }
+            }
+
+            if (MatchesBlock(current, planned))
+            {
+                status = IsolationOperationStatus.Isolated;
+                outcome = "ARM verified the exact enabled WAF hostname block. Data-plane access and unaffected applications require independent verification.";
+            }
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("WAF isolation requires reconciliation. OperationId={OperationId} Error={Error}",
+                operation.OperationId, SafeError(exception));
+        }
+
+        await CompleteAsync(operation, status, outcome, cancellationToken);
+    }
+
+    private static bool MatchesBlock(GatewayWafBaseline current, GatewayWafBaseline planned) =>
+        current.IsBlocked && current.GatewayId == planned.GatewayId && current.PolicyId == planned.PolicyId
+        && current.Hostname == planned.Hostname && current.RuleName == planned.RuleName
+        && current.Priority == planned.Priority && current.PolicyContentHash == planned.PolicyContentHash;
+
+    private static string FailureStatus(IsolationOperation operation) =>
+        operation.TargetResourceType == IsolationTargetType.ApplicationGateway && operation.VerifyingAt is not null
+            ? IsolationOperationStatus.ManualRequired : IsolationOperationStatus.Failed;
 
     private async Task ProcessVirtualMachineAsync(
         IsolationOperation operation,

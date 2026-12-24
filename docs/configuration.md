@@ -35,6 +35,8 @@ Values shown for `appsettings.json` are the committed defaults.
 | `Isolation:ArmApiVersion` | `Isolation__ArmApiVersion` | `2024-04-01` | ARM API version used for Web App and Function App isolation. |
 | `Isolation:ComputeArmApiVersion` | `Isolation__ComputeArmApiVersion` | `2024-07-01` | ARM API version used to read VM network profiles. |
 | `Isolation:NetworkArmApiVersion` | `Isolation__NetworkArmApiVersion` | `2024-05-01` | ARM API version used for NIC and NSG operations. |
+| `Isolation:GatewayWafArmApiVersion` | `Isolation__GatewayWafArmApiVersion` | `2024-05-01` | Independently pinned ARM API version for Application Gateway and WAF Policy. Validate in the destination cloud before enabling this capability. |
+| `Isolation:GatewayWafPolicyIds` | `Isolation__GatewayWafPolicyIds__0` | empty array | Exact approved WAF Policy IDs. Empty disables hostname blocking; see [the production gate](application-gateway-waf-isolation.md#lab-acceptance-and-production-gate). |
 | `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Configurable exact resource-ID blocklist used to protect control-plane resources from isolation tools. Include the Automation Account, PostgreSQL server, and control App Service. The control-plane Bicep derives all three IDs automatically. |
 | `Isolation:LogToPostgres` | `Isolation__LogToPostgres` | `true` | Writes structured Serilog events to `isolation.service_logs` when isolation is enabled. |
 | `Isolation:Notification:Enabled` | `Isolation__Notification__Enabled` | `false` | Enables terminal-operation email only when at least one recipient is configured. |
