@@ -624,7 +624,8 @@ function Get-EndpointEvidenceSource {
 
     $prefix = 'arg'
     if ([string] $Endpoint.type -ieq 'microsoft.web/sites') {
-        $prefix = if ([string] $Endpoint.kind -match '(?i)\bfunctionapp\b') {
+        $kind = [string] (Get-ObjectValue $Endpoint @('kind'))
+        $prefix = if ($kind -match '(?i)\bfunctionapp\b') {
             'arg-function-app'
         }
         else {
@@ -1308,6 +1309,13 @@ function Invoke-RunbookSelfTest {
         (Get-EndpointEvidenceSource -Endpoint $functionEndpoint -EvidenceKind 'endpoint-hostname') -eq
         'arg-function-app-endpoint-hostname'
     ) 'Function App evidence should be explicitly classified.'
+    $webEndpointWithoutKind = [PSCustomObject]@{
+        type = 'microsoft.web/sites'
+    }
+    Assert-RunbookCondition (
+        (Get-EndpointEvidenceSource -Endpoint $webEndpointWithoutKind -EvidenceKind 'endpoint-hostname') -eq
+        'arg-web-app-endpoint-hostname'
+    ) 'a Web App endpoint without kind should be classified without failing StrictMode.'
     Write-Output 'Runbook self-tests passed.'
 }
 

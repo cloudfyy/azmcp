@@ -14,6 +14,10 @@ To create approved Web App and Function App lab targets, follow the
 For a business and engineering overview of the repository, start with the
 [project map](docs/project-map/README.md).
 
+For MCP users, start with the Chinese [user getting-started guide](docs/mcp-user-getting-started.md),
+then follow the fictional [chat SOP](docs/mcp-chat-sop.md) to exercise tool discovery, preview,
+approval, status, cancellation, query, App Service isolation, and VM isolation safely.
+
 ## Requirements
 
 - .NET 10 SDK and access to NuGet.org for local builds.

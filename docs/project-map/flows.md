@@ -4,6 +4,34 @@ Web App / Function App 操作使用 `isolate_web_or_function_app`；VM 操作使
 `isolate_virtual_machine`。每个操作从预览到状态查询都必须使用同一资源类型的工具，二者
 通过同一个 `/mcp` 端点进入并共用后台服务。
 
+## 0. 认证、授权与工具发现
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client as MCP Client / Agent
+    participant Entra as Microsoft Entra
+    participant API as ASP.NET Core / MCP
+    participant Router as McpToolRouter
+    participant Command as IsolateCommand
+
+    Client->>Entra: delegated scope 或 client-credentials .default
+    Entra-->>Client: access token（scp 或 roles）
+    Client->>API: Bearer token + /mcp
+    API->>API: 验证签名、issuer、client-id audience、有效期
+    API->>API: McpAccess 检查 Basic scope / role
+    Client->>Router: tools/list
+    Router->>Router: 检查非只读、Isolation.Enabled、Isolate 权限
+    Router-->>Client: 有权时返回两个资源专用工具
+    Client->>Command: tools/call
+    Command->>Command: 再次检查只读、功能开关和 Isolate 权限
+    Command->>Command: actor_id = tid:(oid 或 sub)
+```
+
+调用者权限只决定 MCP 访问和操作归属；实际 ARM、PostgreSQL 与默认 Graph 调用使用控制服务
+hosting credential。隔离启用时不允许 OBO。详见
+[配置与认证地图](configuration-authentication.md)。
+
 ## 1. 库存生成
 
 ```mermaid
@@ -281,6 +309,8 @@ stateDiagram-v2
     Verifying --> Queued: 明确瞬时失败且基线未变
     Verifying --> Failed: 明确永久失败
     Verifying --> ManualRequired: 并发冲突或结果未知
+    Running --> Running: 租约过期，重新领取并增加尝试次数
+    Verifying --> Running: 租约过期，重新领取并对账
     Expired --> [*]
     Cancelled --> [*]
     Isolated --> [*]

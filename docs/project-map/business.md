@@ -39,6 +39,9 @@
 | 控制服务身份 | 读取库存、写审计、对批准目标执行 ARM 读/写 | 不扫描整个订阅，不修改受保护控制面 |
 | 通知身份 | 可选地调用 Graph `sendMail` | 不获得 App Service 写权限 |
 
+调用者的 MCP scope/role 不会转化为 Azure RBAC。当前 App Service 与 VM 自定义角色分别在批准的
+管理组或订阅作用域分配并向下继承；保护资源列表是应用层控制，不是 Azure RBAC deny assignment。
+
 ## 业务能力地图
 
 ```mermaid
@@ -125,7 +128,9 @@ flowchart TB
 ## 明确不在范围内
 
 - 不隔离部署槽 `Microsoft.Web/sites/slots`。
-- 不修改 NSG、防火墙、路由、DNS 或应用代码。
+- 不隔离 App Service Environment (ASE) 中托管的应用。
+- Web App / Function App 不修改 NSG、防火墙、路由、DNS 或应用代码；VM 隔离会为每张 NIC
+   创建并关联专用 deny-all NSG，同时阻断入站和出站。
 - 不自动执行恢复或回滚。
 - 不提供匿名 MCP、动态客户端注册或登录 UI。
 - 不用 Service Bus 或 Azure Queue Storage；队列和租约由 PostgreSQL 承担。
@@ -138,7 +143,8 @@ flowchart TB
 | --- | --- |
 | IP/域名映射过期 | 最大库存年龄检查 |
 | 目标歧义 | 多候选强制选择 |
-| 误伤控制面 | 受保护资源 ID 列表 + 精确目标 RBAC |
+| 误伤控制面 | 受保护资源 ID 列表 + 独立控制身份 + 应用层目标校验 |
+| 管理组/订阅级 RBAC 覆盖面较大 | 资源类型专用角色 + 独立控制身份 + 保护列表 + 审批与 ARM 回读 |
 | 批准后目标状态变化 | ARM 基线哈希 + ETag + Worker 二次读取 |
 | 重复执行 | 操作 ID 幂等 + 原子状态迁移 |
 | 多实例并发 | `FOR UPDATE SKIP LOCKED`、租约、资源级 advisory lock、唯一索引 |

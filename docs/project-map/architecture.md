@@ -41,14 +41,16 @@ flowchart TB
 
     subgraph AzureZone["Azure 资源面"]
         Arm["Azure Resource Manager"]
-        Target["Web App / Function App"]
+        AppTarget["Web App / Function App"]
+        VmTarget["Virtual Machine / NIC / NSG"]
         Automation["Automation Account"]
         Scanner["Inventory Runbook"]
         Graph["Microsoft Graph"]
         Mail["Exchange Online"]
 
         Automation --> Scanner
-        Arm --> Target
+        Arm --> AppTarget
+        Arm --> VmTarget
         Graph --> Mail
     end
 
@@ -63,7 +65,8 @@ flowchart TB
 
 ## 运行时容器
 
-控制 App Service 中只有一个部署单元 `azmcp-quar.dll`，但包含三类并行工作负载：
+控制面以一个 App Service 发布包运行，入口程序集为 `azmcp-quar.dll`。同一宿主进程包含一个
+请求工作负载和最多三个条件注册的后台服务：
 
 | 容器内组件 | 触发方式 | 主要职责 |
 | --- | --- | --- |
@@ -72,8 +75,9 @@ flowchart TB
 | 通知 Worker | 可选 `BackgroundService` 轮询 | 领取 Outbox、调用 Graph、记录接受或失败 |
 | 日志 Writer | 可选 `BackgroundService` 批处理 | 将安全白名单日志异步写入 PostgreSQL |
 
-这三类工作负载共享同一个 App Service 托管身份、配置和进程生命周期。启用 **Always On**
-是队列持续消费的必要运行条件。
+这些工作负载共享配置和进程生命周期。ARM、PostgreSQL 及默认通知路径使用 hosting
+credential；通知配置专用 UAMI 后，Graph 认证与控制身份分离。启用 **Always On** 是队列
+持续消费的必要运行条件。
 
 ## Azure 部署拓扑
 
@@ -96,11 +100,15 @@ flowchart LR
         subgraph TargetScope["批准的目标范围"]
             TargetA["Web App"]
             TargetB["Function App"]
+            TargetC["Virtual Machine"]
+            TargetD["NIC / isolation NSG"]
         end
 
         Auto -. "Reader on configured subscriptions" .-> TargetScope
-        Web -. "exact-scope read/write RBAC" .-> TargetA
-        Web -. "exact-scope read/write RBAC" .-> TargetB
+        Web -. "App Service role" .-> TargetA
+        Web -. "App Service role" .-> TargetB
+        Web -. "VM isolation role" .-> TargetC
+        Web -. "VM isolation role" .-> TargetD
     end
 
     Client["MCP Client"] -->|"HTTPS /mcp"| Web
@@ -114,17 +122,22 @@ flowchart LR
 - PostgreSQL SQL 迁移与最小授权；
 - 应用 ZIP 发布；
 - Runbook 正文上传与首次人工执行；
-- 目标 App Service 的精确范围 RBAC；
+- App Service 与 VM 资源类型专用角色的定义和管理组/订阅级分配；
 - 生产写操作批准。
+
+当前授权模板在批准的管理组或订阅作用域分配角色，权限向下继承，并非逐个目标资源授权。
+`ProtectedResourceIds` 是应用层保护而不是 RBAC deny assignment；详见
+[组织级 RBAC](../organization-rbac.md)。
 
 ## 身份与信任边界
 
 ```mermaid
 flowchart TB
-    Caller["调用者 Entra 身份"] -->|"Mcp.Tools.Basic + Mcp.Tools.Isolate"| Api["MCP API"]
-    Api -->|"actor_id 绑定"| Operations[("isolation.operations")]
+    Caller["调用者 Entra 身份"] -->|"Basic scope / role"| Api["MCP API"]
+    Api -->|"Isolate scope / role"| Tool["资源专用隔离工具"]
+    Tool -->|"actor_id 绑定"| Operations[("isolation.operations")]
 
-    ControlMi["控制 App Service 托管身份"] -->|"目标级 Microsoft.Web/sites 读写"| Target["批准目标"]
+    ControlMi["控制服务 hosting credential"] -->|"资源类型专用角色"| Target["Web / VM / NIC / NSG"]
     ControlMi -->|"库存读 + 操作/日志写"| Db["PostgreSQL"]
 
     ScannerMi["Automation 托管身份"] -->|"订阅 Reader"| InventorySources["ARG / ARM / DNS"]
@@ -135,10 +148,17 @@ flowchart TB
 
 关键边界：
 
-1. 调用者的 Entra 权限决定能否发现和调用工具，但 Azure 写操作由控制服务托管身份完成。
-2. 库存身份只读 Azure、写库存；控制身份读库存、写操作，并只对批准目标获得 Azure 写权限。
+1. `/mcp` 先要求 Basic scope/role；隔离工具再要求 Isolate scope/role。Azure 写操作始终由控制
+    服务 hosting credential 完成。
+2. 库存身份只读 Azure、写库存；控制身份读库存、写操作。其 Azure 写权限由管理组或订阅级
+    角色分配决定，应用只在已批准操作中选择目标并执行受限写入。
 3. 通知建议使用独立 UAMI，避免把 Graph `Mail.Send` 与 App Service 写权限合并。
 4. 数据库管理员负责创建主体和授权，运行中的控制服务不是数据库管理员。
+5. 隔离启用时启动校验拒绝 OBO；生产使用托管身份，本地 hosting credential 可依次尝试环境、
+    托管身份和 Azure CLI。
+
+配置来源、issuer/audience、`actor_id` 和 401/403 边界详见
+[配置与认证地图](configuration-authentication.md)。
 
 ## 数据模型
 
@@ -167,7 +187,7 @@ erDiagram
     ISOLATION_OPERATIONS {
         uuid operation_id PK
         uuid inventory_generation_id FK
-        text actor_id "tid:oid; service principal for client credentials"
+        text actor_id "tid:(oid or sub); app caller uses service principal"
         text ticket
         text resource_id
         text baseline_hash

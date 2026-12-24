@@ -3,6 +3,10 @@
 The MCP server no longer supports stdio. Configure VS Code or another MCP client to connect to
 an authenticated HTTP endpoint hosted by the Windows App Service.
 
+End users should begin with the Chinese [MCP user guide](mcp-user-getting-started.md). To exercise
+all user-visible actions and safety branches with fictional resources, use the
+[chat SOP](mcp-chat-sop.md).
+
 ## Before testing
 
 1. Publish or deploy the framework-dependent .NET 10 App Service package.
