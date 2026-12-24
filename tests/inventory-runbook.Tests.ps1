@@ -41,6 +41,25 @@ if ($selfTestOutput -notcontains 'Runbook self-tests passed.') {
     throw 'The inventory Runbook self-test failed.'
 }
 
+$runbookSource = Get-Content -LiteralPath $runbook -Raw
+foreach ($expected in @(
+        '[string] $ManagementGroupIds',
+        'managementGroups = @($ManagementGroupIdList)',
+        '[int] $MaxHostNames = 50000'
+    )) {
+    if (-not $runbookSource.Contains($expected, [StringComparison]::Ordinal)) {
+        throw "The inventory Runbook is missing '$expected'."
+    }
+}
+foreach ($prohibited in @(
+        '[string] $SubscriptionIds',
+        'subscriptions = @($SubscriptionIdList)'
+    )) {
+    if ($runbookSource.Contains($prohibited, [StringComparison]::Ordinal)) {
+        throw "The inventory Runbook still contains subscription-scoped input '$prohibited'."
+    }
+}
+
 $help = Get-Help -Name $runbook -Full
 if (-not $help.Synopsis -or -not $help.Description) {
     throw 'The inventory Runbook is missing comment-based help.'
@@ -57,6 +76,22 @@ try {
     $compiledTemplate = (
         $compiledTemplateJson -join [Environment]::NewLine
     ) | ConvertFrom-Json
+    if (
+        $compiledTemplate.parameters.PSObject.Properties.Name -notcontains 'scanManagementGroupIds' -or
+        $compiledTemplate.parameters.PSObject.Properties.Name -contains 'scanSubscriptionIds'
+    ) {
+        throw 'The scanner Bicep parameters are not management-group scoped.'
+    }
+    $scannerDeployment = @(
+        $compiledTemplate.resources | Where-Object { $_.name -eq 'azmcp-inventory-scanner' }
+    )[0]
+    if (
+        $null -eq $scannerDeployment -or
+        [string] $scannerDeployment.properties.parameters.managementGroupIds.value -cne
+            "[variables('validatedScanManagementGroupIds')]"
+    ) {
+        throw 'The scanner deployment does not receive the validated management-group IDs.'
+    }
     $accountDeployment = @(
         $compiledTemplate.resources | Where-Object { $_.name -eq 'azmcp-automation-account' }
     )[0]

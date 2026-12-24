@@ -5,14 +5,14 @@
 从 Azure China Resource Graph 和 DNS 发现公网资产，并将库存快照发布到 PostgreSQL。
 
 .DESCRIPTION
-此 Runbook 使用 Azure Automation 系统分配的托管标识只读扫描指定订阅中的
+此 Runbook 使用 Azure Automation 系统分配的托管标识只读扫描指定管理组及其后代订阅中的
 Azure 公开 IP、公开端口、服务端点和 Azure DNS 记录。
 
 扫描只保留证据和资源映射，不修改 Azure 资源。数据库发布使用单个 PostgreSQL
 事务；任一收集或发布步骤失败时不会替换最后成功的库存代次。
 
-.PARAMETER SubscriptionIds
-逗号、空格或分号分隔的订阅 ID。每个值必须是有效的非空 GUID。
+.PARAMETER ManagementGroupIds
+逗号、空格或分号分隔的管理组 ID。每个值必须是有效的非空管理组名称。
 
 .PARAMETER PostgresHost
 PostgreSQL Flexible Server 的完全限定域名。发布数据库时必需。
@@ -46,26 +46,26 @@ Azure Resource Manager 和 Azure CLI 所使用的云端点。
 运行不依赖 Azure 或数据库的内置单元检查，然后退出。
 
 .EXAMPLE
-.\Scan-AzurePublicInventory.ps1 -SubscriptionIds '<subscription-id>' `
+.\Scan-AzurePublicInventory.ps1 -ManagementGroupIds '<management-group-id>' `
     -PostgresHost '<server>.postgres.database.chinacloudapi.cn' `
     -IdentityName '<managed-identity-name>'
 
-扫描一个订阅并发布到 PostgreSQL。
+扫描一个管理组及其后代订阅并发布到 PostgreSQL。
 
 .EXAMPLE
-.\Scan-AzurePublicInventory.ps1 -SubscriptionIds '<subscription-id>' -SkipDatabasePublish
+.\Scan-AzurePublicInventory.ps1 -ManagementGroupIds '<management-group-id>' -SkipDatabasePublish
 
 只收集库存并输出摘要，不需要数据库连接。
 
 .NOTES
 Runbook 需要 Azure Automation 的 IDENTITY_ENDPOINT 和 IDENTITY_HEADER 环境变量。
-托管标识至少需要对每个指定订阅执行只读资源发现所需的 Reader 权限。
+托管标识至少需要在每个指定管理组上具有向后代订阅继承的 Reader 权限。
 运行时会从 NuGet 下载并验证 Npgsql 包，因此 Automation 沙箱必须允许访问 NuGet.org。
 #>
 
 [CmdletBinding()]
 param(
-    [string] $SubscriptionIds,
+    [string] $ManagementGroupIds,
     [string] $PostgresHost,
     [string] $PostgresDatabase = 'inventory',
     [string] $IdentityName,
@@ -75,7 +75,7 @@ param(
     [ValidateRange(1, 32)]
     [int] $DnsParallelism = 12,
     [ValidateRange(1, 50000)]
-    [int] $MaxHostNames = 10000,
+    [int] $MaxHostNames = 50000,
     [switch] $SkipDatabasePublish,
     [switch] $SelfTest
 )
@@ -88,17 +88,16 @@ $script:NpgsqlPackageUrl = 'https://api.nuget.org/v3-flatcontainer/npgsql/10.0.0
 $script:ArmToken = $null
 $script:ArmTokenExpiresAt = [DateTimeOffset]::MinValue
 
-function ConvertTo-SubscriptionIdList {
+function ConvertTo-ManagementGroupIdList {
     param([string] $Value)
 
     $ids = @($Value -split '[,\s;]+' | Where-Object { $_ } | ForEach-Object { $_.Trim() } | Select-Object -Unique)
     if ($ids.Count -eq 0) {
-        throw 'At least one subscription ID is required.'
+        throw 'At least one management group ID is required.'
     }
     foreach ($id in $ids) {
-        $parsed = [guid]::Empty
-        if (-not [guid]::TryParseExact($id, 'D', [ref] $parsed) -or $parsed -eq [guid]::Empty) {
-            throw "Invalid subscription ID '$id'."
+        if ($id.Length -gt 90 -or $id -notmatch '^[a-zA-Z0-9._()\-]+$') {
+            throw "Invalid management group ID '$id'."
         }
     }
     $ids
@@ -424,7 +423,7 @@ function Get-ArmList {
 function Invoke-ResourceGraph {
     param(
         [string] $ArmEndpoint,
-        [string[]] $SubscriptionIdList,
+        [string[]] $ManagementGroupIdList,
         [string] $Query
     )
 
@@ -441,7 +440,7 @@ function Invoke-ResourceGraph {
         $page = Invoke-ArmRequest -ArmEndpoint $ArmEndpoint -Method POST `
             -Uri '/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01' `
             -Body ([ordered]@{
-                    subscriptions = @($SubscriptionIdList)
+                    managementGroups = @($ManagementGroupIdList)
                     query = $Query
                     options = $options
                 })
@@ -890,7 +889,7 @@ GROUP BY g.status
 
 function Invoke-InventoryScan {
     param(
-        [string[]] $SubscriptionIdList,
+        [string[]] $ManagementGroupIdList,
         [string] $ArmEndpoint,
         [string] $DnsOverHttpsUrl,
         [int] $DnsParallelism,
@@ -908,28 +907,28 @@ function Invoke-InventoryScan {
     $mappingIndex = [System.Collections.Generic.Dictionary[string, object]]::new(
         [System.StringComparer]::OrdinalIgnoreCase)
     $logs = [System.Collections.Generic.List[object]]::new()
-    $subscriptions = [System.Collections.Generic.Dictionary[string, object]]::new(
+    $managementGroups = [System.Collections.Generic.Dictionary[string, object]]::new(
         [System.StringComparer]::OrdinalIgnoreCase)
 
-    # 每次扫描先验证订阅状态，再收集 Resource Graph 和 ARM/DNS 证据。
-    foreach ($subscriptionId in $SubscriptionIdList) {
+    # 每次扫描先验证管理组作用域并拒绝 Tenant Root，再收集 Resource Graph 和 ARM/DNS 证据。
+    foreach ($managementGroupId in $ManagementGroupIdList) {
         $metadata = Invoke-ArmRequest -ArmEndpoint $ArmEndpoint `
-            -Uri "/subscriptions/${subscriptionId}?api-version=2020-01-01"
-        $subscriptions[$subscriptionId] = [PSCustomObject]@{
-            SubscriptionId = $subscriptionId
-            SubscriptionName = [string] $metadata.displayName
-            TenantId = [string] $metadata.tenantId
-            State = [string] $metadata.state
+            -Uri "/providers/Microsoft.Management/managementGroups/${managementGroupId}?api-version=2021-04-01"
+        $tenantId = [string] (Get-ObjectValue $metadata @('properties', 'tenantId'))
+        if ($tenantId -and [string] $metadata.name -ieq $tenantId) {
+            throw 'Tenant Root management group scanning is prohibited.'
         }
-        if ($metadata.state -and $metadata.state -ne 'Enabled') {
-            throw "Subscription $subscriptionId is not enabled."
+        $managementGroups[$managementGroupId] = [PSCustomObject]@{
+            ManagementGroupId = [string] $metadata.name
+            DisplayName = [string] (Get-ObjectValue $metadata @('properties', 'displayName'))
+            TenantId = $tenantId
         }
     }
 
     $data = [ordered]@{}
     foreach ($name in $script:Queries.Keys) {
         $data[$name] = @(Invoke-ResourceGraph -ArmEndpoint $ArmEndpoint `
-                -SubscriptionIdList $SubscriptionIdList -Query $script:Queries[$name])
+                -ManagementGroupIdList $ManagementGroupIdList -Query $script:Queries[$name])
         Write-Output "Resource Graph $name returned $($data[$name].Count) rows."
     }
 
@@ -1198,7 +1197,7 @@ function Invoke-InventoryScan {
         generationId = $generationId
         startedAt = $startedAt.ToString('o')
         completedAt = [DateTimeOffset]::UtcNow.ToString('o')
-        subscriptions = @($subscriptions.Keys)
+        managementGroups = @($managementGroups.Keys)
         graphRows = [ordered]@{}
         endpointResources = $endpointCount
         hostNames = $hostNames.Count
@@ -1249,16 +1248,16 @@ function Assert-RunbookCondition {
 }
 
 function Invoke-RunbookSelfTest {
-    $ids = @(ConvertTo-SubscriptionIdList '00000000-0000-0000-0000-000000000001, 00000000-0000-0000-0000-000000000002')
-    Assert-RunbookCondition ($ids.Count -eq 2) 'subscription IDs should be split and retained.'
+    $ids = @(ConvertTo-ManagementGroupIdList 'production-platform, production-apps')
+    Assert-RunbookCondition ($ids.Count -eq 2) 'management group IDs should be split and retained.'
     $invalid = $false
     try {
-        [void] (ConvertTo-SubscriptionIdList 'not-a-guid')
+        [void] (ConvertTo-ManagementGroupIdList '/providers/Microsoft.Management/managementGroups/production')
     }
     catch {
         $invalid = $true
     }
-    Assert-RunbookCondition $invalid 'invalid subscription IDs should be rejected.'
+    Assert-RunbookCondition $invalid 'invalid management group IDs should be rejected.'
     Assert-RunbookCondition ((ConvertTo-HostName 'https://Example.CHINACLOUDAPI.CN/path') -eq 'example.chinacloudapi.cn') 'URL hosts should be normalized.'
     Assert-RunbookCondition (Test-PrivateIpAddress '10.0.0.4') 'private IPv4 should be recognized.'
     Assert-RunbookCondition (-not (Test-PrivateIpAddress '1.1.1.1')) 'public IPv4 should be recognized.'
@@ -1324,7 +1323,7 @@ if ($SelfTest) {
     return
 }
 
-$resolvedSubscriptionIds = @(ConvertTo-SubscriptionIdList $SubscriptionIds)
+$resolvedManagementGroupIds = @(ConvertTo-ManagementGroupIdList $ManagementGroupIds)
 if ([string]::IsNullOrWhiteSpace($IdentityName)) {
     throw 'IdentityName is required.'
 }
@@ -1335,7 +1334,7 @@ if (-not $env:IDENTITY_ENDPOINT -or -not $env:IDENTITY_HEADER) {
     throw 'Azure Automation managed identity environment variables are required.'
 }
 
-Invoke-InventoryScan -SubscriptionIdList $resolvedSubscriptionIds `
+Invoke-InventoryScan -ManagementGroupIdList $resolvedManagementGroupIds `
     -ArmEndpoint $ArmEndpoint `
     -DnsOverHttpsUrl $DnsOverHttpsUrl `
     -DnsParallelism $DnsParallelism `

@@ -9,14 +9,14 @@
 | 工具 | 目标 | 实际隔离方式 |
 | --- | --- | --- |
 | `isolate_web_or_function_app` | 顶层 Web App / Function App | 将 `publicNetworkAccess` 从 `Enabled` 改为 `Disabled` |
-| `isolate_virtual_machine` | Virtual Machine | 为每张 NIC 创建并关联入站/出站 deny-all NSG |
+| `isolate_virtual_machine` | Virtual Machine | 按 `networkDirection` 为每张 NIC 创建并关联入站、出站或双向 deny-all NSG；默认入站 |
 
 两个工具都支持相同的五个 action：
 
-| Action | 用途 | 是否写 Azure |
+| Action | 用途 | Action 调用是否直接写 Azure |
 | --- | --- | --- |
 | `preview` | 用 IP、域名或资源 ID 定位目标，读取 ARM 基线并创建短期计划 | 否；会写 PostgreSQL 审计预览 |
-| `confirm` | 批准指定 operation ID 和 plan digest，将任务放入队列 | 否；只写 PostgreSQL 队列 |
+| `confirm` | 批准指定 operation ID 和 plan digest，将任务放入队列 | 不直接；但入队后 Worker 可立即写 Azure |
 | `status` | 查询单个操作的状态、结果、错误和恢复步骤 | 否 |
 | `cancel` | 取消尚未开始的 `PendingApproval` 或 `Queued` 操作 | 否 |
 | `query` | 按精确 IP、域名或资源 ID 查询当前调用者的操作 | 否 |
@@ -110,6 +110,8 @@ flowchart LR
 
 > 使用 `azmcp-resource-quarantine` 预览目标 `<IP、域名或资源 ID>` 的隔离，事件单为 `<ticket>`。只执行 preview；如果有多个候选，停止并让我选择。不要 confirm。
 
+VM 必须在 preview 中明确说明 `networkDirection=inbound|outbound|both`。省略时服务默认为 `inbound`，但 Agent 不应把默认值代替使用者的方向选择；只有明确要求全流量或完整隔离时才使用 `both`。
+
 检查返回内容：
 
 - `status` 为 `ready-for-confirmation`、`needs-selection` 或 `already-isolated`；
@@ -158,7 +160,7 @@ APPROVE <operation-id> <plan-digest>
 | `Expired` | 预览过期 | 创建新 preview |
 | `Cancelled` | 执行前已取消 | 保留审计记录 |
 | `Isolated` | ARM 回读确认隔离完成 | 验证保留访问路径，继续事件处置 |
-| `Failed` | 明确失败且未确认隔离 | 修复依赖后创建新 preview |
+| `Failed` | 明确失败，但仍可能留下已创建的中间资源 | 先独立回读 ARM 并人工对账；确认无部分写入或残留后，另行批准是否创建新 preview |
 | `ManualRequired` | 漂移、冲突或写结果未知 | 人工读取 Azure 状态并对账，禁止自动重试 |
 
 ### 4. 查询历史
@@ -191,9 +193,11 @@ APPROVE <operation-id> <plan-digest>
 
 - 不支持 deployment slot 或 ASE-hosted App Service；
 - 控制面 Automation、PostgreSQL 和控制 App Service 必须在保护列表中；
-- Web/Function 只修改公网访问属性；VM 隔离会同时阻断 NIC 入站和出站；
-- `confirm` 只入队，不代表 Azure 已完成写入；
+- Web/Function 只修改公网访问属性；VM 按 preview 绑定的 `networkDirection` 阻断每张 NIC 的入站、出站或双向流量，默认值为 `inbound`；
+- `confirm` 的同步结果只表示入队，但 Worker 可能随即写 Azure；`Queued` 不代表 Azure 已完成写入；
 - 重复 confirm 对同一 operation 是幂等的，但不要把它当轮询方式；
+- confirm 返回超时、连接中断或结果不确定时，只调用 `status`/`query` 对账，不得自动重发；
+- `Failed` 后先独立检查当前资源和残留中间资源，Agent 不得自动创建替代 operation；
 - `ManualRequired` 绝不能由 Agent 自动创建新任务或重复确认；
 - 恢复步骤只供独立审批后的人工执行，MCP 不提供 rollback action；
 - Graph 邮件通知是后台可选能力，发送失败不改变隔离操作终态。

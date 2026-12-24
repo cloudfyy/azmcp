@@ -25,6 +25,7 @@ VM role:
 - `Microsoft.Network/networkSecurityGroups/read`
 - `Microsoft.Network/networkSecurityGroups/write`
 - `Microsoft.Network/networkSecurityGroups/join/action`
+- `Microsoft.Network/virtualNetworks/subnets/join/action`
 
 Manual VM rollback also requires an operator with `Microsoft.Network/networkSecurityGroups/delete`;
 that action is intentionally not granted to the isolation worker. Deploy and assign only the

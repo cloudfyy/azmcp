@@ -32,9 +32,9 @@ $AutomationAccountResourceId = $ControlOutputs.automationAccountResourceId.value
 
 The Runbook:
 
-1. Reads the requested subscription metadata.
-2. Queries Azure Resource Graph for public IP allocations, public-IP owners, service endpoints,
-   and public DNS zones.
+1. Validates each requested non-root management group.
+2. Queries Azure Resource Graph at management-group scope for public IP allocations,
+   public-IP owners, service endpoints, and public DNS zones in descendant subscriptions.
 3. Reads DNS zone record sets through ARM.
 4. Resolves endpoint hosts through DNS over HTTPS, with a system-DNS fallback.
 5. Resolves public-IP NIC owners to attached VMs and retains every IP/host/resource/evidence path
@@ -50,7 +50,7 @@ The Runbook never calls an Azure write endpoint and is not an isolation or rollb
 
 | Parameter | Purpose |
 | --- | --- |
-| `SubscriptionIds` | Comma-, space-, or semicolon-separated subscription IDs to scan. |
+| `ManagementGroupIds` | Comma-, space-, or semicolon-separated management group IDs to scan. |
 | `PostgresHost` | PostgreSQL Flexible Server FQDN. |
 | `PostgresDatabase` | Inventory database; defaults to `inventory`. |
 | `IdentityName` | PostgreSQL principal for the Automation identity. |
@@ -58,7 +58,7 @@ The Runbook never calls an Azure write endpoint and is not an isolation or rollb
 | `ArmEndpoint` | ARM endpoint; defaults to Azure China. |
 | `DnsOverHttpsUrl` | DoH endpoint; defaults to AliDNS. |
 | `DnsParallelism` | Maximum concurrent hostname resolutions; defaults to `12` and accepts `1` to `32`. |
-| `MaxHostNames` | Fails safely if a scan exceeds the configured host-name limit. |
+| `MaxHostNames` | Fails safely above the configured host-name limit; defaults to `50000`. |
 | `SkipDatabasePublish` | Read-only collection mode for validation; not intended for scheduled operation. |
 | `SelfTest` | Runs dependency-free unit checks and exits without Azure access. |
 
@@ -67,9 +67,12 @@ identity token for that resource and Npgsql supplies the token to PostgreSQL as 
 
 ## Permissions
 
-The scanner infrastructure grants the Automation identity the built-in `Reader` role only on
-each explicitly configured subscription. It does not grant write, isolation, role-assignment,
-or network-configuration permissions.
+Assign the Automation identity the built-in `Reader` role at each explicitly approved non-root
+management group. The role is inherited by descendant subscriptions. Use the separately reviewed
+[`infra/authorization/assignments/mg.bicep`](../infra/authorization/assignments/mg.bicep)
+deployment with Reader role definition ID
+`/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7`.
+The scanner has no Azure write, isolation, role-assignment, or network-configuration permission.
 
 The PostgreSQL principal must have:
 
@@ -92,10 +95,14 @@ package; do not upload the NuGet `.nupkg` directly as a PowerShell module.
 
 ## Deploy
 
+For the production migration sequence, management-group Reader assignment, validation, cleanup,
+and rollback steps, follow the Chinese
+[management-group inventory scan SOP](management-group-inventory-scan-sop.md).
+
 The Runbook infrastructure is part of the unified
 [`infra/control-plane/main.bicep`](../infra/control-plane/main.bicep) deployment. Review its
-subscription-scoped what-if for the Runbook shell, optional schedule, and Reader assignments.
-Scheduling is disabled by default.
+subscription-scoped what-if for the Runbook shell and optional schedule. Review and deploy the
+management-group Reader assignment separately. Scheduling is disabled by default.
 
 ```powershell
 az deployment sub what-if `
@@ -139,4 +146,5 @@ The live Azure China test validated:
 - Npgsql loading and verified-TLS PostgreSQL authentication.
 - A complete generation with multiple candidates for shared addresses.
 - Transaction rollback when a scan fails before publication.
-- The expected subscription-scoped `Reader` role and no Azure write permission.
+- The expected management-group-scoped `Reader` role inherited by descendant subscriptions and
+  no Azure write permission.

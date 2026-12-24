@@ -45,8 +45,9 @@ The server:
 - publishes a plan for a supported target confirmed by inventory or directly by ARM;
 - supports both Azure Web Apps and top-level Function Apps because both use
   `Microsoft.Web/sites`; the ARM baseline `kind` identifies the workload;
-- supports Virtual Machines by creating a dedicated deny-all NSG for each NIC and conditionally
-  associating it with that NIC;
+- supports Virtual Machines by creating a dedicated direction-specific deny-all NSG for each NIC
+  and conditionally associating it with that NIC; VM preview defaults to inbound and accepts
+  `inbound`, `outbound`, or explicit full-isolation `both`;
 - rejects apps hosted in an App Service Environment (ASE) during preview and checks again before
   the worker writes to ARM;
 - rejects the protected Automation Account, PostgreSQL server, and control App Service;
@@ -76,7 +77,7 @@ Use separate principals:
 | --- | --- |
 | Inventory Automation identity | Azure subscription Reader; PostgreSQL inventory write role. |
 | MCP App Service control identity | PostgreSQL inventory read and operation audit write; no organization isolation role assignment. |
-| Dedicated isolation worker identity | App Service read/write, VM read, NIC read/write, and NSG read/write/join permissions inherited from the approved production management group or test subscription. |
+| Dedicated isolation worker identity | App Service read/write, VM read, NIC read/write, NSG read/write/join, and subnet join permissions inherited from the approved production management group or test subscription. |
 | Calling user or application | Entra MCP scopes/roles and incident-change authorization. |
 | Separate database administrator | Creates the control principal, schema, and grants; is never the control identity. |
 
@@ -224,9 +225,11 @@ produce a plan. Multiple or protected candidates require a different selection a
 confirmed. Deployment slots (`Microsoft.Web/sites/slots`) are intentionally not supported by the
 current isolator.
 
-VM isolation is supported by attaching deny-all inbound and outbound NSGs to every NIC. Review the
-[VM NSG and rollback guide](vm-isolation.md) before enabling it; rollback is manual and is never
-executed by the service.
+VM isolation attaches one dedicated NSG to every NIC. The optional `networkDirection` preview
+argument accepts `inbound`, `outbound`, or `both`; omitting it defaults to `inbound`. The NSG
+contains only the requested direction's deny-all rule unless `both` is explicitly selected. Review
+the [VM NSG and rollback guide](vm-isolation.md) before enabling it; rollback is manual and is
+never executed by the service.
 
 For deployable Web App and Function App targets, see the
 [isolation target deployment guide](isolation-target-deployment.md).
@@ -252,6 +255,12 @@ atomically changes `PendingApproval` to `Queued`; repeated submissions return th
 state without another Azure write. The durable preview operation ID is the idempotency key for
 this flow, scoped to the authenticated caller by the stored `actor_id`; a separate Agent-generated
 key is not required. The Agent must persist and reuse the operation ID when retrying or resuming.
+
+Idempotency is a server-side duplicate-write safeguard, not permission for an Agent to resend an
+uncertain confirmation. If a confirm response times out, the connection closes, or acceptance is
+otherwise unknown, use `status` or `query` to reconcile the original operation and do not send
+confirm again. The only approval fallback is after the server explicitly returns `ApprovalRequired`
+and the human has approved the exact operation and digest.
 
 When `confirmation` is omitted, Copilot clients that support MCP form elicitation receive an MRTR
 approval form bound to the operation and digest. If the client does not support elicitation, it
@@ -494,6 +503,8 @@ Offline tests cover:
 - Serilog source classification and safe structured-property filtering;
 - Azure China ARM token scope and ETag transmission;
 - shared ARM transport and throttling-header handling;
+- VM inbound, outbound, and explicit both-direction rule generation and readback;
+- conditional full NIC PUT state preservation and bounded NSG provisioning-state polling;
 - HTTP MCP discovery and tool routing.
 
 Application code does not create RBAC definitions or assignments. Deploy authorization only through

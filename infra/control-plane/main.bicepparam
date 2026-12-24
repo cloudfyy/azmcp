@@ -41,7 +41,7 @@ param userExistsAutomationAccount = false
 param newAutoamtionAccountName = '' // Name of the new automation account to create if userExistsAutomationAccount is false.
 param existAutomationAccountId = ''
 
-param scanSubscriptionIds = []
+param scanManagementGroupIds = []
 param scannerRunbookName = 'ScanAzurePublicInventory'
 param scannerRuntimeEnvironmentName = 'probe-powershell-7-6'
 param scannerPostgresPrincipalName = ''

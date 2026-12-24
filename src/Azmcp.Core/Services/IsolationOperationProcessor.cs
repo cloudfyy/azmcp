@@ -351,6 +351,11 @@ public sealed class IsolationOperationProcessor(
         }
         catch (Exception exception)
         {
+            logger.LogError(
+                exception,
+                "VM isolation NIC update failed. OperationId={OperationId} ExceptionMessage={ExceptionMessage}",
+                operation.OperationId,
+                exception.Message);
             await ReconcileVirtualMachineWriteFailureAsync(
                 operation,
                 plannedBaseline,

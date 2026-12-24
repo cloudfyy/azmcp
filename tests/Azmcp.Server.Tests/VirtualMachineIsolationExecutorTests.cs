@@ -64,7 +64,7 @@ public sealed class VirtualMachineIsolationExecutorTests
         using var handler = new StubHttpMessageHandler(async (request, cancellationToken) =>
         {
             var call = calls++;
-            if (call is 0 or 4)
+            if (call is 0 or 6)
             {
                 Assert.Equal(HttpMethod.Get, request.Method);
                 Assert.Contains("Microsoft.Compute", request.RequestUri!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
@@ -77,11 +77,20 @@ public sealed class VirtualMachineIsolationExecutorTests
                 Assert.Equal(HttpMethod.Get, request.Method);
                 Assert.Equal("2024-05-01", request.RequestUri!.Query.Split('=').Last());
                 var response = Response(HttpStatusCode.OK, NicJson(OriginalNsgResourceId));
-                response.Headers.ETag = new EntityTagHeaderValue("\"nic-etag\"");
+                response.Headers.ETag = new EntityTagHeaderValue("\"nic-etag\"", isWeak: true);
                 return response;
             }
 
             if (call == 2)
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Contains(NicResourceId, request.RequestUri!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
+                var response = Response(HttpStatusCode.OK, NicJson(OriginalNsgResourceId));
+                response.Headers.ETag = new EntityTagHeaderValue("\"nic-etag\"", isWeak: true);
+                return response;
+            }
+
+            if (call == 3)
             {
                 Assert.Equal(HttpMethod.Put, request.Method);
                 Assert.Contains(isolationNsgResourceId, request.RequestUri!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
@@ -104,16 +113,33 @@ public sealed class VirtualMachineIsolationExecutorTests
                 return Response(HttpStatusCode.Created, "{}");
             }
 
-            if (call == 3)
+            if (call == 4)
             {
-                Assert.Equal(HttpMethod.Patch, request.Method);
-                Assert.Equal("\"nic-etag\"", Assert.Single(request.Headers.IfMatch).Tag);
-                var body = await request.Content!.ReadAsStringAsync(cancellationToken);
-                Assert.Contains(isolationNsgResourceId, body, StringComparison.OrdinalIgnoreCase);
-                return Response(HttpStatusCode.OK, "{}");
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Contains(isolationNsgResourceId, request.RequestUri!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
+                return Response(HttpStatusCode.OK, DenyAllNsgJson(isolationNsgResourceId, networkDirection));
             }
 
             if (call == 5)
+            {
+                Assert.Equal(HttpMethod.Put, request.Method);
+                Assert.Equal("\"nic-etag\"", Assert.Single(request.Headers.IfMatch).Tag);
+                Assert.True(Assert.Single(request.Headers.IfMatch).IsWeak);
+                var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                using var document = JsonDocument.Parse(body);
+                var root = document.RootElement;
+                Assert.Equal("chinanorth3", root.GetProperty("location").GetString());
+                var properties = root.GetProperty("properties");
+                Assert.Equal(
+                    isolationNsgResourceId,
+                    properties.GetProperty("networkSecurityGroup").GetProperty("id").GetString());
+                var ipConfiguration = Assert.Single(properties.GetProperty("ipConfigurations").EnumerateArray());
+                Assert.False(ipConfiguration.TryGetProperty("id", out _));
+                Assert.False(ipConfiguration.GetProperty("properties").TryGetProperty("provisioningState", out _));
+                return Response(HttpStatusCode.OK, "{}");
+            }
+
+            if (call == 7)
             {
                 Assert.Equal(HttpMethod.Get, request.Method);
                 var response = Response(HttpStatusCode.OK, NicJson(isolationNsgResourceId));
@@ -121,7 +147,7 @@ public sealed class VirtualMachineIsolationExecutorTests
                 return response;
             }
 
-            if (call == 6)
+            if (call == 8)
             {
                 Assert.Equal(HttpMethod.Get, request.Method);
                 Assert.Contains(isolationNsgResourceId, request.RequestUri!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
@@ -147,7 +173,7 @@ public sealed class VirtualMachineIsolationExecutorTests
         var isolated = await executor.IsIsolatedAsync(baseline, TestContext.Current.CancellationToken);
 
         Assert.True(isolated);
-        Assert.Equal(7, calls);
+        Assert.Equal(9, calls);
     }
 
     [Fact]
@@ -251,9 +277,44 @@ public sealed class VirtualMachineIsolationExecutorTests
     {
         id = NicResourceId,
         location = "chinanorth3",
+        tags = new { purpose = "isolation-test" },
         properties = new
         {
-            networkSecurityGroup = new { id = nsgResourceId }
+            provisioningState = "Succeeded",
+            networkSecurityGroup = new { id = nsgResourceId },
+            ipConfigurations = new[]
+            {
+                new
+                {
+                    name = "ipconfig1",
+                    id = $"{NicResourceId}/ipConfigurations/ipconfig1",
+                    type = "Microsoft.Network/networkInterfaces/ipConfigurations",
+                    properties = new
+                    {
+                        provisioningState = "Succeeded",
+                        privateIPAddress = "10.0.0.4",
+                        privateIPAllocationMethod = "Dynamic",
+                        subnet = new
+                        {
+                            id = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/isolation-lab/providers/Microsoft.Network/virtualNetworks/vnet/subnets/default"
+                        },
+                        primary = true,
+                        privateIPAddressVersion = "IPv4"
+                    }
+                }
+            },
+            dnsSettings = new
+            {
+                dnsServers = Array.Empty<string>(),
+                appliedDnsServers = Array.Empty<string>(),
+                internalDomainNameSuffix = "example.internal"
+            },
+            enableAcceleratedNetworking = false,
+            enableIPForwarding = false,
+            disableTcpStateTracking = false,
+            nicType = "Standard",
+            auxiliaryMode = "None",
+            auxiliarySku = "None"
         }
     });
 
@@ -264,6 +325,7 @@ public sealed class VirtualMachineIsolationExecutorTests
             id = nsgResourceId,
             properties = new
             {
+                provisioningState = "Succeeded",
                 securityRules = networkDirection switch
                 {
                     VirtualMachineIsolationDirection.Inbound =>

@@ -27,7 +27,10 @@ The VM role grants `Microsoft.Compute/virtualMachines/read`,
 `Microsoft.Network/networkInterfaces/read` and
 `Microsoft.Network/networkInterfaces/write`, plus
 `Microsoft.Network/networkSecurityGroups/read`, `Microsoft.Network/networkSecurityGroups/write`,
-and `Microsoft.Network/networkSecurityGroups/join/action`. It intentionally omits NSG delete;
+`Microsoft.Network/networkSecurityGroups/join/action`, and
+`Microsoft.Network/virtualNetworks/subnets/join/action`. The subnet join action is required because
+Azure accepts NIC NSG association changes through a full conditional NIC PUT and revalidates the
+existing subnet reference. The role intentionally omits NSG delete;
 manual rollback requires a separate approved operator with that permission. Assign the App Service
 role for Web App/Function App operations and the VM role for VM operations.
 

@@ -3,7 +3,7 @@ targetScope = 'managementGroup'
 @description('Management group ID that this assignment template must be deployed to.')
 param managementGroupId string = ''
 
-@description('Full resource ID of one resource-specific isolation role definition.')
+@description('Full resource ID of the role definition to assign.')
 param roleDefinitionId string = ''
 
 @description('Microsoft Entra object ID of the dedicated isolation worker managed identity or service principal.')
@@ -29,7 +29,7 @@ resource isolationAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01
     principalId: validatedPrincipalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: validatedRoleDefinitionId
-    description: 'Grants the selected resource-specific isolation role below this management group.'
+    description: 'Grants the selected role below this management group.'
   }
 }
 

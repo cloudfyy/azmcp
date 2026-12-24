@@ -224,7 +224,7 @@ pwsh -NoProfile -File .\scripts\Deploy-InventoryRunbook.ps1 `
 
 Run the Runbook manually from Azure Automation with:
 
-- `SubscriptionIds`: `$SubscriptionId`
+- `ManagementGroupIds`: `<approved-management-group-id>`
 - `PostgresHost`: `$PostgresHost`
 - `PostgresDatabase`: `$PostgresDatabaseName`
 - `IdentityName`: `$ScannerIdentityName`

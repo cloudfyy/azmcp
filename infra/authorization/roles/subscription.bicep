@@ -44,6 +44,7 @@ resource vmIsolationRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = 
           'Microsoft.Network/networkSecurityGroups/read'
           'Microsoft.Network/networkSecurityGroups/write'
           'Microsoft.Network/networkSecurityGroups/join/action'
+          'Microsoft.Network/virtualNetworks/subnets/join/action'
         ]
         notActions: []
         dataActions: []

@@ -12,8 +12,7 @@ The deployment creates or reconciles:
 - the Windows MCP Web App and App Service Plan;
 - the PostgreSQL Flexible Server, database, Entra administrator, and optional Azure-services
   firewall rule;
-- the Automation Runbook shell, runtime environment, and optional schedule;
-- Reader assignments for configured scan subscriptions.
+- the Automation Runbook shell, runtime environment, and optional schedule.
 
 Run all commands from the repository root.
 
@@ -26,8 +25,8 @@ Install or verify:
 - the .NET SDK from [global.json](../../global.json).
 
 The deployment identity needs permission to deploy subscription-scoped nested deployments and
-resources in the target resource group. It also needs role-assignment permissions when
-`scanSubscriptionIds` is populated.
+resources in the target resource group. The scanner's management-group Reader assignment is a
+separate governance deployment.
 
 The target resource group must already exist. This template uses an `existing` resource-group
 reference and does not create it.
@@ -126,7 +125,7 @@ param existAutomationAccountId = '/subscriptions/<id>/resourceGroups/<rg>/provid
 ```
 
 The existing account is not created or modified. The deployment still creates or reconciles its
-Runbook resources and optional Reader assignments. It must have a system-assigned managed identity.
+Runbook resources. It must have a system-assigned managed identity.
 
 ### Optional VNet integration
 
@@ -149,17 +148,28 @@ This template does not create the private endpoint or DNS configuration.
 
 ### Scanner and schedule
 
-`scanSubscriptionIds` controls the Reader assignments and the subscriptions scanned by the
-Runbook. The schedule remains disabled by default:
+`scanManagementGroupIds` controls the management groups and descendant subscriptions scanned by
+the Runbook. The template does not deploy a schedule by default:
 
 ```bicep
-param scanSubscriptionIds = ['<subscription-id>']
+param scanManagementGroupIds = ['<approved-management-group-id>']
 param enableScannerSchedule = false
 ```
 
 Enable the schedule only after a successful manual Runbook execution. When
-`enableScannerSchedule=true`, `scanSubscriptionIds` cannot be empty and
+`enableScannerSchedule=true`, `scanManagementGroupIds` cannot be empty and
 `scannerScheduleStartTime` must be a future UTC time.
+
+Setting `enableScannerSchedule=false` in an incremental deployment does not stop or remove
+existing schedules or job schedule links. When upgrading an existing scanner, separately disable
+the old schedule or unlink it from the Runbook before deployment. Before restoring scheduled runs,
+verify that no old or duplicate links remain active.
+
+Assign the built-in Reader role to `scannerIdentityPrincipalId` at each approved non-root
+management group through the separately reviewed
+[`authorization/assignments/mg.bicep`](../authorization/assignments/mg.bicep) deployment. Pass
+`/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7`
+as `roleDefinitionId`. Do not deploy the assignment at Tenant Root.
 
 ## 5. Validate and preview the Bicep deployment
 
@@ -182,8 +192,8 @@ az deployment sub what-if `
   --parameters .\infra\control-plane\main.bicepparam
 ```
 
-Review the resource group, Web App name, PostgreSQL settings, Automation Account mode, and any
-role assignments before continuing.
+Review the resource group, Web App name, PostgreSQL settings, and Automation Account mode before
+continuing.
 
 ## 6. Deploy the infrastructure
 

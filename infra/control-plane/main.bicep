@@ -145,8 +145,8 @@ param notificationRecipientAddresses array = []
 @description('Optional Log Analytics workspace resource ID for Web App diagnostics.')
 param logAnalyticsWorkspaceResourceId string = ''
 
-@description('Subscription IDs that the Automation scanner may read.')
-param scanSubscriptionIds array = []
+@description('Management group IDs whose descendant subscriptions the Automation scanner may read.')
+param scanManagementGroupIds array = []
 
 @description('Scanner Runbook name in the Automation Account.')
 param scannerRunbookName string = 'ScanAzurePublicInventory'
@@ -233,9 +233,9 @@ var validatedPostgresEntraAdministratorObjectId = length(postgresEntraAdministra
 var validatedPostgresEntraAdministratorPrincipalName = length(postgresEntraAdministratorPrincipalName) >= 3
   ? postgresEntraAdministratorPrincipalName
   : fail('postgresEntraAdministratorPrincipalName must contain at least 3 characters.')
-var validatedScanSubscriptionIds = enableScannerSchedule && empty(scanSubscriptionIds)
-  ? fail('scanSubscriptionIds must contain at least one subscription ID when the scanner schedule is enabled.')
-  : scanSubscriptionIds
+var validatedScanManagementGroupIds = enableScannerSchedule && empty(scanManagementGroupIds)
+  ? fail('scanManagementGroupIds must contain at least one management group ID when the scanner schedule is enabled.')
+  : scanManagementGroupIds
 
 resource controlPlaneGroup 'Microsoft.Resources/resourceGroups@2022-09-01' existing = {
   name: resourceGroupName
@@ -321,7 +321,7 @@ module inventoryScanner './modules/automation-scanner.bicep' = {
     automationAccountName: resolvedAutomationAccountName
     runbookName: scannerRunbookName
     runtimeEnvironmentName: scannerRuntimeEnvironmentName
-    subscriptionIds: validatedScanSubscriptionIds
+    managementGroupIds: validatedScanManagementGroupIds
     postgresHost: postgresql.outputs.fullyQualifiedDomainName
     postgresDatabase: postgresDatabaseName
     identityName: empty(scannerPostgresPrincipalName) ? resolvedAutomationAccountName : scannerPostgresPrincipalName
@@ -331,17 +331,6 @@ module inventoryScanner './modules/automation-scanner.bicep' = {
     scheduleInterval: scannerScheduleInterval
   }
 }
-
-module scannerReaderAssignments './modules/subscription-reader.bicep' = [
-  for scanSubscriptionId in validatedScanSubscriptionIds: {
-    name: 'azmcp-inventory-reader-${uniqueString(scanSubscriptionId, resolvedAutomationAccountName)}'
-    scope: subscription(scanSubscriptionId)
-    params: {
-      principalId: inventoryScanner.outputs.identityPrincipalId
-      principalType: 'ServicePrincipal'
-    }
-  }
-]
 
 output subscriptionId string = subscription().subscriptionId
 output resourceGroupName string = controlPlaneGroup.name

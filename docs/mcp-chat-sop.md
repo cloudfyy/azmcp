@@ -270,13 +270,13 @@ Queued -> Running -> Verifying -> Isolated
 > 配置一个收件人且 `Isolated` 包含在 `TerminalStatuses` 中，后台会为该终态创建唯一 Outbox
 > 记录并尝试发送邮件；邮件结果不改变 `Isolated`。
 
-## SOP 4：VM 多 NIC 完整链
+## SOP 4：VM 多 NIC 按方向完整链
 
-本节仅用于已批准实验 VM。VM 隔离会阻断所有 NIC 的入站和出站，影响面大于 App Service。
+本节仅用于已批准实验 VM。`networkDirection` 默认为 `inbound`，也可选择 `outbound`；只有使用者明确要求阻断全部流量或完整隔离时才使用 `both`。所有模式都会修改 VM 的每张 NIC，影响面大于 App Service。
 
 **使用者**
 
-> 使用 VM 工具预览实验 VM `.../Microsoft.Compute/virtualMachines/jumpbox-lab`，ticket 为 `INC-DEMO-20261224`。列出每张 NIC、原 NSG、拟创建的隔离 NSG和人工恢复步骤，不要批准。
+> 使用 VM 工具预览实验 VM `.../Microsoft.Compute/virtualMachines/jumpbox-lab`，ticket 为 `INC-DEMO-20261224`，`networkDirection` 为 `inbound`。列出每张 NIC、原 NSG、拟创建的隔离 NSG 和人工恢复步骤，不要批准。
 
 **Agent 内部工具调用**
 
@@ -286,7 +286,8 @@ Queued -> Running -> Verifying -> Isolated
   "arguments": {
     "action": "preview",
     "target": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-lab/providers/Microsoft.Compute/virtualMachines/jumpbox-lab",
-    "ticket": "INC-DEMO-20261224"
+    "ticket": "INC-DEMO-20261224",
+    "networkDirection": "inbound"
   }
 }
 ```
@@ -300,7 +301,7 @@ Queued -> Running -> Verifying -> Isolated
 > | `nic-jumpbox-front` | `nsg-jumpbox-front` | `azmcp-isolate-...` |
 > | `nic-jumpbox-back` | 无 | `azmcp-isolate-...` |
 >
-> 计划会为每张 NIC 创建 deny-all 入站/出站 NSG并条件关联。恢复步骤包含恢复原 NSG关联和删除隔离 NSG，必须人工审批执行。
+> 计划会为每张 NIC 创建仅含 `DenyAllInbound` 的 NSG 并条件关联，不包含出站规则。恢复步骤包含恢复原 NSG 关联和删除隔离 NSG，必须人工审批执行。
 
 **使用者**
 
@@ -314,7 +315,9 @@ Queued -> Running -> Verifying -> Isolated
 
 **Agent（终态摘要）**
 
-> ARM 回读确认所有 NIC 已关联各自隔离 NSG，状态为 `Isolated`。MCP 不会自动恢复原 NSG。
+> ARM 回读确认所有 NIC 已关联各自隔离 NSG，且每个 NSG 仅有入站 deny-all 规则，状态为 `Isolated`。MCP 不会自动恢复原 NSG。
+
+出站验收必须创建新的 preview，并显式使用 `"networkDirection": "outbound"`。Agent 要先确认计划不含入站规则，再请求批准。不得通过重新 confirm 已完成的入站 operation 来改变方向。
 
 ## SOP 5：安全保护能力
 
@@ -393,7 +396,7 @@ Plan digest：<planDigest>
 有效期：<expiresAt>
 当前基线：<currentValue / NIC associations>
 拟议变更：<proposedValue / isolation NSGs>
-影响：<公网入口关闭，或 VM 全 NIC 入站和出站阻断>
+影响：<公网入口关闭，或 VM 全 NIC 按 networkDirection 阻断入站、出站或双向流量>
 恢复：<manualRollbackSteps 摘要>
 下一步：等待人工选择 / 等待人工批准 / 无需操作
 ```
@@ -426,7 +429,7 @@ ARM 回读结论：<outcome>
 | Elicitation 接受、拒绝与取消 | SOP 3.2 |
 | confirm 幂等 | SOP 3.3 |
 | Worker、ARM 条件写与回读 | SOP 3.4、SOP 4 |
-| VM 多 NIC 隔离与人工恢复 | SOP 4 |
+| VM 多 NIC 按方向隔离与人工恢复 | SOP 4 |
 | 已隔离、保护资源、过期 | SOP 5.1–5.3 |
 | `ManualRequired` 停止自动化 | SOP 5.4 |
 | 终态邮件通知边界 | SOP 3.4 |

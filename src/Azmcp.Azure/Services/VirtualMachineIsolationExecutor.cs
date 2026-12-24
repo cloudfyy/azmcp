@@ -12,6 +12,8 @@ public sealed class VirtualMachineIsolationExecutor(
 {
     private const string InboundRuleName = "DenyAllInbound";
     private const string OutboundRuleName = "DenyAllOutbound";
+    private const int NsgProvisioningPollAttempts = 30;
+    private static readonly TimeSpan NsgProvisioningPollInterval = TimeSpan.FromSeconds(1);
 
     public Task<VirtualMachineBaseline> ReadBaselineAsync(
         string resourceId,
@@ -111,6 +113,12 @@ public sealed class VirtualMachineIsolationExecutor(
             throw new InvalidOperationException("The persisted VM baseline contains no network interfaces.");
         }
 
+        var updates = new List<NetworkInterfaceUpdate>(baseline.NetworkInterfaces.Length);
+        foreach (var nic in baseline.NetworkInterfaces)
+        {
+            updates.Add(await BuildNetworkInterfaceUpdateAsync(nic, cancellationToken));
+        }
+
         foreach (var nic in baseline.NetworkInterfaces)
         {
             await CreateDenyAllNetworkSecurityGroupAsync(
@@ -119,30 +127,171 @@ public sealed class VirtualMachineIsolationExecutor(
                 cancellationToken);
         }
 
-        foreach (var nic in baseline.NetworkInterfaces)
+        foreach (var update in updates)
         {
-            if (string.IsNullOrWhiteSpace(nic.ETag)
-                || !EntityTagHeaderValue.TryParse(nic.ETag, out var etag))
-            {
-                throw new InvalidOperationException(
-                    $"The NIC {nic.ResourceId} has no valid ETag for a conditional association update.");
-            }
-
-            var body = JsonSerializer.Serialize(new
-            {
-                properties = new
-                {
-                    networkSecurityGroup = new { id = nic.IsolationNetworkSecurityGroupId }
-                }
-            });
             using var response = await armClient.SendAsync(
-                HttpMethod.Patch,
-                nic.ResourceId,
+                HttpMethod.Put,
+                update.ResourceId,
                 settings.NetworkArmApiVersion,
                 "associate isolation NSG with NIC",
-                body,
-                etag,
+                update.Body,
+                update.ETag,
                 cancellationToken);
+        }
+    }
+
+    private async Task<NetworkInterfaceUpdate> BuildNetworkInterfaceUpdateAsync(
+        VirtualMachineNicBaseline nic,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(nic.ETag)
+            || !EntityTagHeaderValue.TryParse(nic.ETag, out var expectedEtag))
+        {
+            throw new InvalidOperationException(
+                $"The NIC {nic.ResourceId} has no valid ETag for a conditional association update.");
+        }
+
+        using var response = await armClient.SendAsync(
+            HttpMethod.Get,
+            nic.ResourceId,
+            settings.NetworkArmApiVersion,
+            "read NIC update state",
+            null,
+            null,
+            cancellationToken);
+        var currentEtagText = ReadETag(response);
+        if (string.IsNullOrWhiteSpace(currentEtagText)
+            || !EntityTagHeaderValue.TryParse(currentEtagText, out var currentEtag))
+        {
+            throw new InvalidOperationException(
+                $"The NIC {nic.ResourceId} returned no valid ETag for a conditional association update.");
+        }
+
+        if (!string.Equals(expectedEtag.Tag, currentEtag.Tag, StringComparison.Ordinal))
+        {
+            throw new ArmRequestException(412, "validate NIC ETag before association update");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        var root = document.RootElement;
+        var actualResourceId = ReadRequiredString(root, "id", "NIC GET returned no resource ID.");
+        if (!AzureResourceId.Normalize(actualResourceId).Equals(
+                AzureResourceId.Normalize(nic.ResourceId),
+                StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("ARM returned a different NIC than requested for update.");
+        }
+
+        var location = ReadRequiredString(root, "location", "NIC GET returned no location.");
+        if (!root.TryGetProperty("properties", out var properties)
+            || properties.ValueKind != JsonValueKind.Object
+            || !properties.TryGetProperty("ipConfigurations", out var ipConfigurations)
+            || ipConfigurations.ValueKind != JsonValueKind.Array
+            || ipConfigurations.GetArrayLength() == 0)
+        {
+            throw new InvalidOperationException("NIC GET returned no writable IP configurations.");
+        }
+
+        return new NetworkInterfaceUpdate(
+            nic.ResourceId,
+            BuildNetworkInterfaceUpdateBody(
+                root,
+                properties,
+                ipConfigurations,
+                location,
+                nic.IsolationNetworkSecurityGroupId),
+            currentEtag);
+    }
+
+    private static string BuildNetworkInterfaceUpdateBody(
+        JsonElement root,
+        JsonElement properties,
+        JsonElement ipConfigurations,
+        string location,
+        string isolationNetworkSecurityGroupId)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new Utf8JsonWriter(stream);
+        writer.WriteStartObject();
+        writer.WriteString("location", location);
+        if (root.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Object)
+        {
+            writer.WritePropertyName("tags");
+            tags.WriteTo(writer);
+        }
+
+        writer.WritePropertyName("properties");
+        writer.WriteStartObject();
+        writer.WritePropertyName("networkSecurityGroup");
+        writer.WriteStartObject();
+        writer.WriteString("id", isolationNetworkSecurityGroupId);
+        writer.WriteEndObject();
+        writer.WritePropertyName("ipConfigurations");
+        writer.WriteStartArray();
+        foreach (var ipConfiguration in ipConfigurations.EnumerateArray())
+        {
+            writer.WriteStartObject();
+            writer.WriteString(
+                "name",
+                ReadRequiredString(
+                    ipConfiguration,
+                    "name",
+                    "NIC GET returned an IP configuration without a name."));
+            if (!ipConfiguration.TryGetProperty("properties", out var ipProperties)
+                || ipProperties.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException(
+                    "NIC GET returned invalid IP configuration properties.");
+            }
+
+            writer.WritePropertyName("properties");
+            writer.WriteStartObject();
+            foreach (var property in ipProperties.EnumerateObject())
+            {
+                if (!property.NameEquals("provisioningState"))
+                {
+                    property.WriteTo(writer);
+                }
+            }
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+        WriteWritableProperty(properties, writer, "enableAcceleratedNetworking");
+        WriteWritableProperty(properties, writer, "enableIPForwarding");
+        WriteWritableProperty(properties, writer, "disableTcpStateTracking");
+        WriteWritableProperty(properties, writer, "nicType");
+        WriteWritableProperty(properties, writer, "auxiliaryMode");
+        WriteWritableProperty(properties, writer, "auxiliarySku");
+        WriteWritableProperty(properties, writer, "hostedWorkloads");
+        WriteWritableProperty(properties, writer, "tapConfigurations");
+        if (properties.TryGetProperty("dnsSettings", out var dnsSettings)
+            && dnsSettings.ValueKind == JsonValueKind.Object
+            && dnsSettings.TryGetProperty("dnsServers", out var dnsServers))
+        {
+            writer.WritePropertyName("dnsSettings");
+            writer.WriteStartObject();
+            writer.WritePropertyName("dnsServers");
+            dnsServers.WriteTo(writer);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        writer.Flush();
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static void WriteWritableProperty(
+        JsonElement source,
+        Utf8JsonWriter writer,
+        string name)
+    {
+        if (source.TryGetProperty(name, out var value)
+            && value.ValueKind is not JsonValueKind.Null and not JsonValueKind.Undefined)
+        {
+            writer.WritePropertyName(name);
+            value.WriteTo(writer);
         }
     }
 
@@ -183,18 +332,7 @@ public sealed class VirtualMachineIsolationExecutor(
         string networkDirection,
         CancellationToken cancellationToken)
     {
-        var body = JsonSerializer.Serialize(new
-        {
-            location = nic.Location,
-            tags = new Dictionary<string, string>
-            {
-                ["managed-by"] = "azmcp-resource-quarantine"
-            },
-            properties = new
-            {
-                securityRules = BuildDenyAllRules(networkDirection)
-            }
-        });
+        var body = BuildDenyAllNetworkSecurityGroupBody(nic.Location, networkDirection);
         using var response = await armClient.SendAsync(
             HttpMethod.Put,
             nic.IsolationNetworkSecurityGroupId,
@@ -203,6 +341,71 @@ public sealed class VirtualMachineIsolationExecutor(
             body,
             null,
             cancellationToken);
+        await WaitForNetworkSecurityGroupAsync(nic.IsolationNetworkSecurityGroupId, cancellationToken);
+    }
+
+    private async Task WaitForNetworkSecurityGroupAsync(
+        string resourceId,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; attempt <= NsgProvisioningPollAttempts; attempt++)
+        {
+            using var response = await armClient.SendAsync(
+                HttpMethod.Get,
+                resourceId,
+                settings.NetworkArmApiVersion,
+                "read isolation NSG provisioning state",
+                null,
+                null,
+                cancellationToken);
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var document = await JsonDocument.ParseAsync(
+                stream,
+                cancellationToken: cancellationToken);
+            var root = document.RootElement;
+            var actualResourceId = ReadRequiredString(
+                root,
+                "id",
+                "Isolation NSG GET returned no resource ID.");
+            if (!AzureResourceId.Normalize(actualResourceId).Equals(
+                    AzureResourceId.Normalize(resourceId),
+                    StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    "ARM returned a different isolation NSG than requested.");
+            }
+
+            if (!root.TryGetProperty("properties", out var properties)
+                || properties.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException(
+                    "Isolation NSG GET returned invalid properties.");
+            }
+
+            var provisioningState = ReadRequiredString(
+                properties,
+                "provisioningState",
+                "Isolation NSG GET returned no provisioning state.");
+            if (provisioningState.Equals("Succeeded", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!provisioningState.Equals("Updating", StringComparison.OrdinalIgnoreCase)
+                && !provisioningState.Equals("Creating", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Isolation NSG entered terminal provisioning state {provisioningState}.");
+            }
+
+            if (attempt < NsgProvisioningPollAttempts)
+            {
+                await Task.Delay(NsgProvisioningPollInterval, cancellationToken);
+            }
+        }
+
+        throw new HttpRequestException(
+            "Isolation NSG did not reach Succeeded within the bounded provisioning window.");
     }
 
     private async Task<bool> HasDenyAllRulesAsync(
@@ -346,44 +549,66 @@ public sealed class VirtualMachineIsolationExecutor(
         return $"{nicResourceId[..nicIndex]}/providers/Microsoft.Network/networkSecurityGroups/azmcp-vmiso-{operationId:N}-{index}";
     }
 
-    private static object[] BuildDenyAllRules(string networkDirection)
+    private static string BuildDenyAllNetworkSecurityGroupBody(
+        string location,
+        string networkDirection)
     {
         if (!VirtualMachineIsolationDirection.IsKnown(networkDirection))
         {
             throw new InvalidOperationException("The VM isolation network direction is invalid.");
         }
 
-        var rules = new List<object>();
+        using var stream = new MemoryStream();
+        using var writer = new Utf8JsonWriter(stream);
+        writer.WriteStartObject();
+        writer.WriteString("location", location);
+        writer.WritePropertyName("tags");
+        writer.WriteStartObject();
+        writer.WriteString("managed-by", "azmcp-resource-quarantine");
+        writer.WriteEndObject();
+        writer.WritePropertyName("properties");
+        writer.WriteStartObject();
+        writer.WritePropertyName("securityRules");
+        writer.WriteStartArray();
         if (networkDirection is VirtualMachineIsolationDirection.Inbound
             or VirtualMachineIsolationDirection.Both)
         {
-            rules.Add(CreateDenyAllRule(InboundRuleName, "Inbound"));
+            WriteDenyAllRule(writer, InboundRuleName, "Inbound");
         }
 
         if (networkDirection is VirtualMachineIsolationDirection.Outbound
             or VirtualMachineIsolationDirection.Both)
         {
-            rules.Add(CreateDenyAllRule(OutboundRuleName, "Outbound"));
+            WriteDenyAllRule(writer, OutboundRuleName, "Outbound");
         }
 
-        return rules.ToArray();
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        writer.Flush();
+        return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    private static object CreateDenyAllRule(string name, string direction) => new
+    private static void WriteDenyAllRule(
+        Utf8JsonWriter writer,
+        string name,
+        string direction)
     {
-        name,
-        properties = new
-        {
-            priority = 100,
-            protocol = "*",
-            access = "Deny",
-            direction,
-            sourceAddressPrefix = "*",
-            sourcePortRange = "*",
-            destinationAddressPrefix = "*",
-            destinationPortRange = "*"
-        }
-    };
+        writer.WriteStartObject();
+        writer.WriteString("name", name);
+        writer.WritePropertyName("properties");
+        writer.WriteStartObject();
+        writer.WriteNumber("priority", 100);
+        writer.WriteString("protocol", "*");
+        writer.WriteString("access", "Deny");
+        writer.WriteString("direction", direction);
+        writer.WriteString("sourceAddressPrefix", "*");
+        writer.WriteString("sourcePortRange", "*");
+        writer.WriteString("destinationAddressPrefix", "*");
+        writer.WriteString("destinationPortRange", "*");
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+    }
 
     private static bool HasDenyAllRule(JsonElement rules, string name, string direction)
     {
@@ -430,7 +655,7 @@ public sealed class VirtualMachineIsolationExecutor(
     {
         if (response.Headers.ETag is { } parsed)
         {
-            return parsed.Tag;
+            return parsed.ToString();
         }
 
         if (!response.Headers.TryGetValues("ETag", out var values))
@@ -461,4 +686,9 @@ public sealed class VirtualMachineIsolationExecutor(
         string Location,
         string? ETag,
         string? NetworkSecurityGroupId);
+
+    private sealed record NetworkInterfaceUpdate(
+        string ResourceId,
+        string Body,
+        EntityTagHeaderValue ETag);
 }

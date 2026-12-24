@@ -4,7 +4,7 @@ param location string
 param automationAccountName string
 param runbookName string
 param runtimeEnvironmentName string
-param subscriptionIds array
+param managementGroupIds array
 param postgresHost string
 param postgresDatabase string
 param identityName string
@@ -66,7 +66,7 @@ resource jobSchedule 'Microsoft.Automation/automationAccounts/jobSchedules@2024-
       name: schedule.name
     }
     parameters: {
-      SubscriptionIds: join(subscriptionIds, ',')
+      ManagementGroupIds: join(managementGroupIds, ',')
       PostgresHost: postgresHost
       PostgresDatabase: postgresDatabase
       IdentityName: identityName

@@ -108,6 +108,17 @@ Use azmcp-resource-quarantine to preview isolation for resource ID
 Do not confirm, queue, or execute an Azure write.
 ```
 
+For a VM, state the direction explicitly when the test is not the default inbound case:
+
+```text
+Use azmcp-resource-quarantine to preview outbound-only isolation for VM resource ID
+<approved-test-vm-resource-id> under ticket <approved-test-ticket>.
+Confirm that the plan contains no inbound deny rule. Do not confirm yet.
+```
+
+The VM tool's `networkDirection` defaults to `inbound`; `outbound` is egress-only, and `both`
+must be used only after an explicit request for all traffic or full isolation.
+
 ## Preview safely
 
 Run a preview first:
