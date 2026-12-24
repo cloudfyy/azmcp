@@ -23,14 +23,20 @@ The client does not need to download the server DLL or EXE.
 
 ## Authorize the Copilot client
 
-Microsoft Entra doesn't support dynamic MCP client registration. Use the pre-registered Visual
-Studio Code/Copilot client ID:
+Microsoft Entra doesn't support dynamic MCP client registration. Use an approved desktop
+public client in the target tenant. Its application registration must accept the exact
+callback pattern sent by the Copilot or VS Code runtime being tested. Check the scheme,
+host, path, and port-matching behavior. Do not assume that a built-in VS Code client ID or
+the `ChinaCloud` setting makes a generic MCP OAuth callback compatible.
 
-```text
-aebc6443-996d-45c2-90f0-388ff96faa56
-```
+VS Code 1.143.1 desktop's generic OAuth flow tries a loopback callback first. When the user
+accepts **URL Handler** as the fallback, VS Code sends `https://vscode.dev/redirect` instead,
+then receives the authorization code through its application URI handler and redeems it with
+PKCE. This does not change the Client ID, delegated permissions, or MCP URL. An existing
+approved client need not be replaced if its URL Handler callback and authenticated
+`tools/list` both pass. Test a first sign-in as an approved user, not only a cached session.
 
-Create or reconcile the MCP Server app registration before adding the MCP server:
+For a client approved for both scopes, reconcile its preauthorization on the MCP Server app:
 
 ```powershell
 az cloud set --name AzureChinaCloud
@@ -38,10 +44,12 @@ az login --tenant '<tenant-id>'
 
 & .\scripts\Configure-McpEntraServerApp.ps1 `
   -ApplicationId '<server-application-client-id>' `
+  -VisualStudioCodeClientId '<approved-mcp-client-id>' `
   -SetEnvironmentVariable
 ```
 
-The script preserves existing scopes and app roles, and pre-authorizes the VS Code client for:
+The script configures the **server API**; it does not register or change the desktop client's
+redirect URIs. It preserves existing scopes and app roles and preauthorizes the specified client for:
 
 - `Mcp.Tools.Basic`
 - `Mcp.Tools.Isolate`
@@ -57,7 +65,7 @@ Customizations** > **MCP Servers** > **Add Server**:
     "azmcp-resource-quarantine": {
       "type": "http",
       "url": "https://<control-app-host>/mcp",
-      "oauthClientId": "aebc6443-996d-45c2-90f0-388ff96faa56",
+      "oauthClientId": "<approved-mcp-client-id>",
       "tools": ["*"]
     }
   }
@@ -178,6 +186,12 @@ does not rerun the Azure write. Do not automatically retry an operation in `Manu
 
 ## Troubleshooting
 
+- **`AADSTS50011`:** Entra rejected the client's `redirect_uri` before issuing a token.
+  Compare the callback and Client ID in the error with the **client** application registration.
+  Do not add the callback to the MCP server API registration or hardcode a port from one launch.
+  On desktop, if the rejected callback was loopback, try VS Code's **URL Handler** when
+  offered. If that callback is unavailable or also fails, use a supported callback/runtime
+  combination or an approved tenant-owned desktop registration.
 - **401:** invalid audience, issuer, tenant, lifetime, or signature.
 - **Sign-in before a token is issued:** inspect the `authorization_servers` value in
   `/.well-known/oauth-protected-resource/mcp`, then append `/.well-known/openid-configuration`

@@ -110,23 +110,38 @@ Never use an administrator role or a role shared by another application as a pro
    non-admin Entra service roles using Azure's five-argument
    [`pgaadauth_create_principal_with_oid`](https://learn.microsoft.com/en-us/azure/postgresql/security/security-manage-entra-users#create-a-role-by-using-the-microsoft-entra-id-object-identifier).
    Existing role names cause an error rather than silently trusting a potentially wrong identity.
-2. Switch to the application database. Edit and run
-   [`initialize-project.sql`](../infra/postgres/initialize-project.sql), setting the exact
-   database and role names. It creates the schema through `006` and both sets of grants in one
-   transaction. Existing project schemas cause an error; this baseline is for a fresh or cleaned
-   database, not for upgrading an existing deployment.
-3. In the same application database, apply
-   [`007-vm-isolation-baseline.sql`](../infra/postgres/007-vm-isolation-baseline.sql) for VM
-   isolation support.
-4. Before deploying the WAF-capable isolation worker, even with the WAF tool disabled, apply
-   [`008-application-gateway-waf.sql`](../infra/postgres/008-application-gateway-waf.sql) after `007`.
-   Follow the [WAF rollout and acceptance guide](application-gateway-waf-isolation.md).
+   If both roles already exist, verify their object IDs and skip creation.
+2. Switch to the application database. Verify its server and database name, back up an existing
+   database, and fill in `azmcp.expected_database`, `azmcp.control_role`, and `azmcp.scanner_role`
+   at the top of [`upgrade-to-current.sql`](../infra/postgres/upgrade-to-current.sql). Execute the
+   entire file with one connection as the administrator. It is plain PostgreSQL SQL: no Azure CLI
+   or `psql` meta-commands are needed. In a query editor, use script execution that respects its
+   explicit `BEGIN`/`COMMIT` statements. With `psql`, use `-X -v ON_ERROR_STOP=1 -f` and the verified
+   connection options. Do not add `--single-transaction` or run other schema changes concurrently.
 
-No seed data is required. The baseline replaces migrations `000`–`006` and their separate
-grants. An existing database already migrated through `006` does not need the baseline or a
-reset; apply `007` if needed. For an older database, use the historical migrations from the
-appropriate repository revision to reach `006` before applying `007`, or follow the optional
-destructive cleanup above only after assessing and backing up its data.
+| Detected project schema | What the script does |
+| --- | --- |
+| No `inventory` or `isolation` schema | Install the `000`–`006` baseline and grants, then upgrade through `008` |
+| Recognized `006`, with or without records | Apply `007` and `008`, retaining records |
+| Recognized `007` | Apply `008` only |
+| `008` installed with an unvalidated type CHECK | Validate the existing CHECK without replacing it |
+| Validated `008` | No persistent changes |
+| Unknown/partial baseline or mismatched checked columns, constraints, or privileges | Refuse instead of repairing or resetting |
+
+The final row reports the database, detected version, actions, verified version, WAF CHECK validation,
+whether the control role can update the WAF reconciliation column, and result. Require `verified_version=008`,
+`waf_check_validated=true`, `control_can_update_waf_reconciliation=false`, and `UPGRADED` or `UP_TO_DATE`.
+If the validation transaction fails after the installation committed, fix the cause and rerun the same
+file; it recognizes `008_unvalidated`. No seed data is required. Tested on a disposable PostgreSQL 17
+instance by [`postgres-upgrade.Tests.ps1`](../tests/postgres-upgrade.Tests.ps1).
+
+The historical scripts are still available for staged execution: on a fresh application database,
+[`initialize-project.sql`](../infra/postgres/initialize-project.sql) replaces `000`–`006`, followed by
+[`007`](../infra/postgres/007-vm-isolation-baseline.sql) and [`008`](../infra/postgres/008-application-gateway-waf.sql).
+Choose one route; never replay `007` on an `008` database. If the database is earlier than `006`, consult
+the corresponding historical migrations to reach the supported baseline. Keep `008` in place and
+follow the [WAF rollout guide](application-gateway-waf-isolation.md) before deploying the current worker,
+even if the WAF tool will be disabled.
 
 ## 4. Verify
 
@@ -134,7 +149,7 @@ In `postgres`, repeat the [role lookup](#look-up-existing-role-names) to verify 
 names and object IDs. Include `p.is_mfa` in the `SELECT` list to check that it is `0` for
 both roles.
 
-In the application database, check that six empty tables exist:
+In the application database, check that the six project tables exist:
 
 ```sql
 SELECT table_schema, table_name
@@ -146,13 +161,13 @@ ORDER BY table_schema, table_name;
 Expected: `inventory.generations`, `inventory.mappings`, `inventory.scan_log`,
 `isolation.operations`, `isolation.service_logs`, `isolation.notifications`.
 
-Verify migration `007` and effective privileges, replacing both role placeholders:
+To independently verify the migration columns and effective privileges, replace both role placeholders:
 
 ```sql
 SELECT column_name
 FROM information_schema.columns
 WHERE table_schema = 'isolation' AND table_name = 'operations'
-  AND column_name IN ('target_resource_type', 'baseline_state')
+   AND column_name IN ('target_resource_type', 'baseline_state', 'waf_write_reconciled_at')
 ORDER BY column_name;
 
 SELECT
@@ -169,7 +184,7 @@ SELECT
     has_schema_privilege('<scanner-role>', 'isolation', 'USAGE') AS scanner_uses_isolation;
 ```
 
-Both column names should be returned. All privilege checks should be true except
+All three column names should be returned. All privilege checks should be true except
 `control_reads_logs` and `scanner_uses_isolation`, which should be false. Unexpected effective
 privileges can also come from role membership or `PUBLIC` grants.
 

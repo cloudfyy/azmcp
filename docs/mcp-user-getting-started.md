@@ -39,7 +39,7 @@
 
 ## 配置 VS Code / Copilot
 
-在工作区根目录创建 `.mcp.json`：
+向管理员获取 MCP 地址和该客户端已获批准的 `oauthClientId`。Client ID 不是密钥；管理员应先验收该应用注册能接收实际客户端的登录回调。在工作区根目录创建 `.mcp.json`：
 
 ```json
 {
@@ -47,7 +47,7 @@
     "azmcp-resource-quarantine": {
       "type": "http",
       "url": "https://<control-app-host>/mcp",
-      "oauthClientId": "aebc6443-996d-45c2-90f0-388ff96faa56",
+      "oauthClientId": "<approved-mcp-client-id>",
       "tools": ["*"]
     }
   }
@@ -64,7 +64,17 @@ Azure China 用户还需设置 VS Code：
 
 重新加载 VS Code，启动该 MCP Server，并在提示时选择 **Authenticate**。不要在 `.mcp.json`、聊天消息或源码中粘贴 bearer token、client secret 或数据库 token。
 
-其他 MCP Client 也只需要配置 HTTP URL 和 OAuth。服务不支持 stdio，也不要求客户端下载 `azmcp-quar.dll`。
+### 首次登录：选择 URL 处理程序
+
+在 VS Code 桌面版中，如果首次登录页报 `AADSTS50011`，且错误中的回调是 `http://127.0.0.1:<临时端口>/`，按以下步骤切换到另一个回调：
+
+1. 关闭报错的浏览器标签，回到 VS Code。如果第一轮仍在等待浏览器完成认证，取消**这一次**认证等待。
+2. 当 VS Code 询问是否「尝试其他方式（URL 处理程序）」时，选择继续。用自己的 21V 工作账号完成新打开的微软登录页；浏览器询问是否打开 Visual Studio Code 时，允许返回原窗口。
+3. 回到 VS Code，按下节查看 MCP 工具列表。VS Code 自行换取和缓存令牌；不需要复制令牌，也不需要改 MCP URL、Client ID 或临时端口。
+
+该备用方式使用 `https://vscode.dev/redirect` 回跳 VS Code，MCP 请求仍直接发送到团队给出的 21V `/mcp` 地址。若没有出现备用选项、浏览器无法打开 VS Code，或备用回调仍报 `AADSTS50011`，请把 VS Code 版本、错误码、Client ID 和回调地址交给管理员核对，勿发送完整登录链接。只有遇到回调问题才切换，不要取消正在正常完成的登录。
+
+其他 MCP 客户端须同时支持服务的 HTTP/MCP 协议，以及目标 Entra 租户的预注册 OAuth 客户端配置。能导入 JSON 不代表能登录。服务不支持 stdio，也不要求客户端下载 `azmcp-quar.dll`。
 
 ## 首次只读检查
 

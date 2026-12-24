@@ -10,3 +10,5 @@ tools/vscode-azmcp-local-console/
 TestResults/
 !.vscode/
 .vscode/*
+# Local 21V development and acceptance skill (not a release artifact).
+/.github/skills/azmcp-21v/
