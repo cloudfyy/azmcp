@@ -31,6 +31,12 @@ function Get-Script([string] $Name, [string] $Database) {
     [IO.File]::ReadAllText((Join-Path $sqlRoot $Name)).Replace('<application-database>', $Database).Replace('<control-role>', $control).Replace('<scanner-role>', $scanner)
 }
 
+function Get-LegacyInventoryUpgrade([string] $Database) {
+    'SET client_min_messages = warning;' + "`n" + (Get-Script 'upgrade-to-current.sql' $Database).Replace(
+        "SET azmcp.allow_legacy_inventory_completed_at_not_null = 'off';",
+        "SET azmcp.allow_legacy_inventory_completed_at_not_null = 'on';")
+}
+
 function Initialize([string] $Database, [int] $Version) {
     Invoke-Sql postgres "CREATE DATABASE $Database;"
     if ($Version -eq 0) { return }
@@ -50,6 +56,14 @@ function Upgrade([string] $Database, [string] $Stage, [string] $Actions, [string
     Write-Output $output
 }
 
+function Check-Version([string] $Database, [string] $Version, [string] $Profile, [string] $NextStep) {
+    $sql = Get-Script 'check-schema-version.sql' $Database
+    # A second statement inside the probe's transaction independently verifies read-only mode.
+    $sql = $sql.Replace('COMMIT;', "SELECT current_setting('transaction_read_only');`nCOMMIT;")
+    Equal "Read-only version probe $Database ($Version)" (Invoke-Sql $Database $sql) @(
+        "$Database|$Version|$Profile|$NextStep", 'on')
+}
+
 function Get-OperationCheckId([string] $Database) {
     Invoke-Sql $Database "SELECT oid FROM pg_constraint WHERE conrelid='isolation.operations'::regclass AND conname='operations_target_resource_type_check';"
 }
@@ -61,6 +75,11 @@ function Get-Schema([string] $Database) {
 }
 
 try {
+    $signaturePattern = "(?m)^\s*\('(?:inventory|isolation)\.[a-z_]+', '[^\r\n]+'\)"
+    $probeSignatures = [regex]::Matches((Get-Script 'check-schema-version.sql' fresh), $signaturePattern).Value.Trim()
+    $upgradeSignatures = [regex]::Matches((Get-Script 'upgrade-to-current.sql' fresh), $signaturePattern).Value.Trim()
+    Equal 'Probe has all six baseline signatures' $probeSignatures.Count 6
+    Equal 'Probe signatures match upgrade recognition' $probeSignatures $upgradeSignatures
     & (Join-Path $PostgresBin 'initdb') -D $data -U upgrade_admin -A trust --no-locale -E UTF8 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'initdb failed' }
     & (Join-Path $PostgresBin 'pg_ctl') start -D $data -l (Join-Path $data 'postgres.log') -o "-h 127.0.0.1 -p $port" -w -t 20
@@ -75,6 +94,11 @@ try {
     Initialize six_data 6
     Initialize seven 7
     Initialize partial 7
+    Check-Version postgres 'not_application_database' 'absent' 'connect_to_application_database'
+    Check-Version fresh 'empty' 'absent' 'initialize_with_upgrade_to_current'
+    Check-Version six_empty '006' 'standard' 'upgrade_to_current_supported_shape'
+    Check-Version seven '007' 'standard' 'upgrade_to_current_supported_shape'
+    Check-Version canonical '008' 'standard' 'no_schema_upgrade_needed'
     Upgrade fresh 'empty' 'initialize 000-006 -> 007 -> 008 -> validate 008 CHECK'
     Equal 'Standalone schema equals historical migrations' (Get-Schema fresh) (Get-Schema canonical)
     Upgrade six_empty '006' '007 -> 008 -> validate 008 CHECK'
@@ -92,6 +116,38 @@ VALUES ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-0000000
     Equal 'Legacy row preserved' (Invoke-Sql six_data $legacy) $before
     Equal 'Legacy defaults and original inventory retained' (Invoke-Sql six_data 'SELECT target_resource_type,baseline_state,(SELECT count(*) FROM inventory.generations) FROM isolation.operations;') 'AppService|{}|1'
 
+    Initialize legacy_inventory 7
+    Invoke-Sql legacy_inventory @'
+ALTER TABLE inventory.generations ALTER COLUMN completed_at SET NOT NULL,
+    DROP CONSTRAINT inventory_generations_status_check,
+    DROP CONSTRAINT inventory_generations_completion_check,
+    DROP CONSTRAINT inventory_generations_complete_requires_time_check;
+'@
+    Invoke-Sql legacy_inventory $seed
+    $legacyInventoryState = @'
+SELECT a.attnotnull, (SELECT count(*) FROM pg_constraint WHERE conrelid=a.attrelid AND contype='c'),
+       (SELECT to_jsonb(g) FROM inventory.generations g)
+FROM pg_attribute a WHERE a.attrelid='inventory.generations'::regclass AND a.attname='completed_at';
+'@
+    $legacyInventoryBefore = Invoke-Sql legacy_inventory $legacyInventoryState
+    $legacyOperationsBefore = Invoke-Sql legacy_inventory 'SELECT to_jsonb(o) FROM isolation.operations o;'
+    Check-Version legacy_inventory '007' 'legacy_completed_at_not_null' 'review_legacy_profile_before_upgrade'
+    $legacyWafColumnCount = "SELECT count(*) FROM pg_attribute WHERE attrelid='isolation.operations'::regclass AND attname='waf_write_reconciled_at';"
+    Invoke-Sql legacy_inventory (Get-Script 'upgrade-to-current.sql' legacy_inventory) 'Unrecognized 006 columns in inventory.generations'
+    Equal 'Default refusal leaves 007 intact' (Invoke-Sql legacy_inventory $legacyWafColumnCount) '0'
+    Invoke-Sql legacy_inventory 'ALTER TABLE inventory.generations ALTER COLUMN completed_at SET DEFAULT now();'
+    Check-Version legacy_inventory 'unrecognized' 'unrecognized' 'investigate_schema_before_upgrade'
+    Invoke-Sql legacy_inventory (Get-LegacyInventoryUpgrade legacy_inventory) 'Unrecognized 006 columns in inventory.generations'
+    Equal 'Opt-in rejects additional column drift before change' (Invoke-Sql legacy_inventory $legacyWafColumnCount) '0'
+    Invoke-Sql legacy_inventory 'ALTER TABLE inventory.generations ALTER COLUMN completed_at DROP DEFAULT;'
+    Equal 'Opt-in upgrades the observed 007 inventory profile' (Invoke-Sql legacy_inventory (Get-LegacyInventoryUpgrade legacy_inventory)) 'legacy_inventory|007|008 -> validate 008 CHECK|008|t|f|UPGRADED'
+    Check-Version legacy_inventory '008' 'legacy_completed_at_not_null' 'no_schema_upgrade_needed'
+    Equal 'Opt-in preserves inventory row and constraints' (Invoke-Sql legacy_inventory $legacyInventoryState) $legacyInventoryBefore
+    Equal 'Opt-in preserves isolation history' (Invoke-Sql legacy_inventory "SELECT to_jsonb(o) - 'waf_write_reconciled_at' FROM isolation.operations o;") $legacyOperationsBefore
+    $legacyCheckId = Get-OperationCheckId legacy_inventory
+    Equal 'Opt-in can recheck an already upgraded database' (Invoke-Sql legacy_inventory (Get-LegacyInventoryUpgrade legacy_inventory)) 'legacy_inventory|008|none|008|t|f|UP_TO_DATE'
+    Equal 'Opt-in no-op keeps the verified constraint' (Get-OperationCheckId legacy_inventory) $legacyCheckId
+
     Invoke-Sql seven $seed
     Invoke-Sql seven "UPDATE isolation.operations SET target_resource_type='VirtualMachine', baseline_state='{`"networkDirection`":`"outbound`"}'::jsonb;"
     $vm = Invoke-Sql seven 'SELECT to_jsonb(o) FROM isolation.operations o;'
@@ -106,6 +162,7 @@ VALUES ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-0000000
 
     $installOnly = (Get-Script '008-application-gateway-waf.sql' partial).Split('COMMIT;')[0] + 'COMMIT;'
     Invoke-Sql partial $installOnly
+    Check-Version partial '008_unvalidated' 'standard' 'finish_008_constraint_validation'
     $oid = Get-OperationCheckId partial
     Upgrade partial '008_unvalidated' 'validate 008 CHECK'
     Equal 'Validation only preserved constraint' (Get-OperationCheckId partial) $oid
@@ -117,6 +174,7 @@ VALUES ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-0000000
 
     Initialize broken 6
     Invoke-Sql broken 'ALTER TABLE isolation.operations ADD COLUMN baseline_state text;'
+    Check-Version broken 'unrecognized' 'standard' 'investigate_schema_before_upgrade'
     Invoke-Sql broken (Get-Script 'upgrade-to-current.sql' broken) 'Unrecognized 007/008'
     Equal 'Partial schema refused before change' (Invoke-Sql broken "SELECT column_name FROM information_schema.columns WHERE table_schema='isolation' AND table_name='operations' AND column_name IN ('target_resource_type','baseline_state','waf_write_reconciled_at');") 'baseline_state'
     Initialize bad_acl 7
@@ -125,6 +183,7 @@ VALUES ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-0000000
     Equal 'Invalid privileges refused before change' (Invoke-Sql bad_acl "SELECT count(*) FROM pg_attribute WHERE attrelid='isolation.operations'::regclass AND attname='waf_write_reconciled_at';") '0'
     Initialize wrong_check 6
     Invoke-Sql wrong_check 'ALTER TABLE isolation.operations DROP CONSTRAINT operations_status_check; ALTER TABLE isolation.operations ADD CONSTRAINT operations_status_check CHECK (true);'
+    Check-Version wrong_check 'unrecognized' 'standard' 'investigate_schema_before_upgrade'
     Invoke-Sql wrong_check (Get-Script 'upgrade-to-current.sql' wrong_check) 'status CHECK'
     Equal 'Unknown status CHECK refused before change' (Invoke-Sql wrong_check "SELECT count(*) FROM pg_attribute WHERE attrelid='isolation.operations'::regclass AND attname='target_resource_type';") '0'
     Initialize wrong_database 0

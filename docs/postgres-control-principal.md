@@ -73,6 +73,13 @@ This query lists only existing non-admin Entra service roles. For roles not yet 
 
 ## 2. Optional: clean up a previous attempt
 
+For a truly fresh test environment, prefer a separate empty application database. This leaves the
+old database available for rollback. Reuse the two existing, verified dedicated Entra roles when
+appropriate; they are server-wide and deleting a database does not require deleting the roles.
+Stop or redirect all writers before switching databases. A fresh database does not inherit old
+inventory generations or isolation records; publish a new verified inventory before relying on IP
+or hostname lookup. Dropping the existing database is not required for `008`.
+
 **Destructive:** stop the application and scanner, verify backups, and review dependencies
 first. These steps remove all data in the six project tables in both databases. They use
 `RESTRICT`, not `CASCADE`: external dependencies or additional objects in the project schemas
@@ -104,6 +111,31 @@ Never use an administrator role or a role shared by another application as a pro
 
 ## 3. Create identities and initialize
 
+### Check the current version without changing the database
+
+In a new session connected to the **application database**, open and execute
+[`check-schema-version.sql`](../infra/postgres/check-schema-version.sql). No placeholders are required.
+With `psql`, use `-X -w -v ON_ERROR_STOP=1 -f` with your verified connection settings. The script
+uses a read-only transaction and returns the database name, detected version, baseline profile, and
+next step. It reads catalog metadata only and does not apply migrations or read application rows.
+
+| `detected_version` | Meaning |
+| --- | --- |
+| `empty` | Neither project schema exists; confirm the database name before initialization |
+| `006` | Recognized pre-VM baseline; `upgrade-to-current.sql` applies `007` then `008` |
+| `007` | VM baseline present; choose catch-up or the numbered `008` migration |
+| `008_unvalidated` | WAF schema present, but its type CHECK still needs validation |
+| `008` | WAF structure and type CHECK verified by the probe; no schema migration needed |
+| `unrecognized` | Partial, older or unexpected structure; investigate, do not reset or force |
+| `not_application_database` | Connected to `postgres` or a template database; switch to the actual application database |
+
+The `legacy_completed_at_not_null` profile recognizes the documented old inventory column shape.
+Before upgrading it with catch-up, follow the explicit opt-in instructions below. Version detection
+is based on structure, not a migration log. It does not verify effective grants, Entra mapping,
+all database objects or deployment readiness; complete those checks separately.
+
+### Apply the selected initialization or upgrade route
+
 1. In `postgres`, edit and run
    [`create-project-principals.sql`](../infra/postgres/create-project-principals.sql), using
    the two role names and corresponding managed-identity object IDs from step 1. It creates two
@@ -127,6 +159,15 @@ Never use an administrator role or a role shared by another application as a pro
 | `008` installed with an unvalidated type CHECK | Validate the existing CHECK without replacing it |
 | Validated `008` | No persistent changes |
 | Unknown/partial baseline or mismatched checked columns, constraints, or privileges | Refuse instead of repairing or resetting |
+
+For an audited existing database whose `inventory.generations.completed_at` is `timestamptz NOT NULL`
+with no default, use `azmcp.allow_legacy_inventory_completed_at_not_null = 'on'` only after verifying
+that this is the exact column-signature difference and confirming the existing inventory schema and
+writers. The default is `off`. The flag does not alter that column, create missing inventory CHECKs,
+or bypass any other column, operations constraint, or role check. A result of verified `008` describes
+the isolation schema migration and its checked privileges, not a full inventory schema repair.
+On a verified `007` database, the numbered `008` route is another option: it does not check or alter
+`inventory.generations`. Choose and test one route on the restored backup before upgrading the target.
 
 The final row reports the database, detected version, actions, verified version, WAF CHECK validation,
 whether the control role can update the WAF reconciliation column, and result. Require `verified_version=008`,

@@ -5,6 +5,9 @@
 SET azmcp.expected_database = '<application-database>';
 SET azmcp.control_role = '<control-role>';
 SET azmcp.scanner_role = '<scanner-role>';
+-- Opt in only after confirming this exact drift on an existing database.
+-- This recognizes the old column signature; it does not change the inventory schema.
+SET azmcp.allow_legacy_inventory_completed_at_not_null = 'off';
 SET azmcp.upgrade_current_stage = 'not_started';
 SET azmcp.upgrade_current_actions = '';
 SET azmcp.upgrade_current_result = 'not_verified';
@@ -17,6 +20,8 @@ DO $upgrade$
 DECLARE
     control_role text := current_setting('azmcp.control_role');
     scanner_role text := current_setting('azmcp.scanner_role');
+    allow_legacy_inventory_completed_at_not_null boolean :=
+        current_setting('azmcp.allow_legacy_inventory_completed_at_not_null')::boolean;
     ops regclass;
     required record;
     actual text;
@@ -216,6 +221,12 @@ BEGIN
                 SELECT string_agg(value, ',' ORDER BY split_part(value, ':', 1) COLLATE "C") INTO expected
                 FROM unnest(string_to_array(required.signature, ',')) AS item(value);
                 IF actual IS DISTINCT FROM expected THEN
+                        IF allow_legacy_inventory_completed_at_not_null
+                                AND required.table_name = 'inventory.generations'
+                                AND actual = replace(expected, 'completed_at:timestamptz,', 'completed_at:timestamptz!,') THEN
+                                RAISE NOTICE 'Recognized inventory.generations.completed_at NOT NULL; inventory schema left unchanged';
+                                CONTINUE;
+                        END IF;
             RAISE EXCEPTION 'Unrecognized 006 columns in %', required.table_name
                 USING DETAIL = format('Expected: %s; found: %s', required.signature, COALESCE(actual, '<missing>'));
         END IF;
