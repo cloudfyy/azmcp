@@ -123,11 +123,11 @@ separate ownership.
 ## PostgreSQL setup
 
 As the separate database administrator, follow the
-[PostgreSQL initialization guide](postgres-control-principal.md). Its baseline creates the
-inventory and isolation tables, identity grants, direct resource ID support, and operation
-management indexes and statuses. Apply
-[`007-vm-isolation-baseline.sql`](../infra/postgres/007-vm-isolation-baseline.sql) afterward to
-record the target resource type and original NSG associations on every VM NIC.
+[PostgreSQL initialization guide](postgres-control-principal.md) to reach verified schema `008`.
+Its recommended catch-up script already includes the VM baseline from `007` and the WAF changes
+from `008`; do not apply the numbered migrations on top of it. The current worker references the
+WAF reconciliation column even with no WAF policies allowlisted. See the
+[WAF rollout SOP](waf-008-rollout-sop.zh-CN.md) for release order and verification.
 
 The control principal can read `inventory.generations` and `inventory.mappings`. It can insert
 operation records and update only the documented status, queue, lease, and outcome columns in

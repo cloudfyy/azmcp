@@ -56,6 +56,12 @@ az group create `
   --location $Location
 ```
 
+Record the deployment name before applying. It is the lookup key used by later PostgreSQL,
+application, and Runbook steps, but it is not an immutable run identifier: reusing the name makes
+`az deployment sub show` return the newer record. After every apply, preserve a create-only receipt
+containing the timestamp, correlation ID, template hash, and outputs as described in
+[the deployment guide](../../docs/control-plane-deployment.md).
+
 ## 3. Prepare the Entra server application
 
 Create or reconcile the MCP server application:
@@ -226,6 +232,11 @@ $AutomationAccountResourceId = $ControlOutputs.automationAccountResourceId.value
 
 The Bicep deployment does not publish application code, upload the Runbook body, apply SQL
 migrations, or create the PostgreSQL Entra role and grants.
+
+Run [`Test-ControlPlaneDeployment.ps1`](../../scripts/Test-ControlPlaneDeployment.ps1) after the
+infrastructure apply to preserve the deployment receipt and again after SQL, ZIP, and Runbook
+publication for the complete `PASS`/`WARN`/`FAIL` audit. The first run is expected to warn about
+stages that have not yet been completed.
 
 Client-specific PostgreSQL firewall rules are not managed by this Bicep. Add the required rules
 manually before running migrations from a client network that is not otherwise permitted.

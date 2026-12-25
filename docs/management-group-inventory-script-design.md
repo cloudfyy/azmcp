@@ -9,7 +9,7 @@
 上一生产基线提交为 `68408f0`（`12/24日生产部署`）。当前增量目标是：
 
 - 将公网库存 Runbook 从订阅级扫描提升为管理组级扫描；
-- Azure Resource Graph 请求直接使用 `managementGroups`，不是先枚举订阅再按订阅查询；
+- 资产查询仍使用 `managementGroups`。独立枚举 ARM 后代订阅用于覆盖对账，不将它们改作 ARG 的 `subscriptions` 输入；ARM 后代和 ARG 订阅容器两边 ID 集合不一致时拒绝发布；
 - 单次扫描唯一主机名上限调整为 `50000`；
 - DNS 并发仍为 `12`，50000 不是并发数；
 - 管理组下后代订阅通过继承的内置 Reader 被扫描；
@@ -320,6 +320,7 @@ flowchart TD
 完成后必须从 Job Stream 中找到摘要，并确认：
 
 - 摘要包含所有请求的管理组；
+- `subscriptionCoverage.expected` 和 `subscriptionCoverage.visible` 相等且非零，独立验收与授权范围后代清单对照；
 - `hostNames <= MaxHostNames`；
 - `mappings`、`uniqueIps` 和 `generationId` 字段存在；
 - 正式发布模式下输出包含发布完成证据；

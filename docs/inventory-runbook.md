@@ -33,16 +33,23 @@ $AutomationAccountResourceId = $ControlOutputs.automationAccountResourceId.value
 The Runbook:
 
 1. Validates each requested non-root management group.
-2. Queries Azure Resource Graph at management-group scope for public IP allocations,
+2. Enumerates descendant subscriptions through ARM, deduplicates overlapping groups, and compares
+  the subscription ID set with `ResourceContainers` returned by Resource Graph on the same MG scope.
+  It refuses an empty, mismatched or over-10,000 scope. A verified subscription may have no matching public assets.
+3. Queries Azure Resource Graph at management-group scope for public IP allocations,
    public-IP owners, service endpoints, and public DNS zones in descendant subscriptions.
-3. Reads DNS zone record sets through ARM.
-4. Resolves endpoint hosts through DNS over HTTPS, with a system-DNS fallback.
-5. Resolves public-IP NIC owners to attached VMs and retains every IP/host/resource/evidence path
+4. Reads DNS zone record sets through ARM.
+5. Resolves endpoint hosts through DNS over HTTPS, with a system-DNS fallback.
+6. Resolves public-IP NIC owners to attached VMs and retains every IP/host/resource/evidence path
    instead of assuming one IP has one owner.
-6. Publishes a generation to PostgreSQL only after all queries and DNS requests complete.
+7. Publishes a generation to PostgreSQL only after all queries and DNS requests complete.
 
-All rows for one scan are written in one PostgreSQL transaction. A collection or database error
-rolls back the new generation and leaves the last successful generation available.
+All rows for one scan are written in one PostgreSQL transaction. Coverage and collection failures
+occur before the transaction. A verification error after commit does not roll back an already
+committed generation; look up that generation before retrying. `subscriptionCoverage` in the
+summary records the compared counts; independent acceptance should compare the approved MG hierarchy
+against the scan scope. Results remain limited by the scanner's effective Reader access, ARG's
+indexing, and the supported asset types, not an inventory of all resource types.
 
 The Runbook never calls an Azure write endpoint and is not an isolation or rollback implementation.
 
@@ -139,7 +146,9 @@ Display the built-in parameter and usage help with:
 Get-Help .\infra\runbooks\Scan-AzurePublicInventory.ps1 -Full
 ```
 
-The live Azure China test validated:
+Previous live Azure China tests validated these platform components; they do not establish that a
+newly published management-group scan covers a particular hierarchy. Verify the approved scope,
+runtime source and coverage summary in the target environment before enabling publication or scheduling:
 
 - Resource Graph and ARM access with the managed identity.
 - PowerShell 7.6 preview execution.

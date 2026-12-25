@@ -46,7 +46,8 @@ if ($selfTestOutput -notcontains 'Runbook self-tests passed.') {
 function Test-ApplicationGatewayListenerInventory {
     # Load functions without entering the live Runbook path, then replace every I/O boundary.
     $null = . $runbook -SelfTest
-    $networkId = '/subscriptions/example/resourceGroups/rg/providers/Microsoft.Network'
+    $subscription = '11111111-1111-1111-1111-111111111111'
+    $networkId = "/subscriptions/$subscription/resourceGroups/rg/providers/Microsoft.Network"
     $gatewayId = "$networkId/applicationGateways/gateway"
     $otherOwnerId = "$networkId/loadBalancers/other"
     $publicIpId = "$networkId/publicIPAddresses/frontend"
@@ -60,13 +61,13 @@ function Test-ApplicationGatewayListenerInventory {
     $fixtures = @{
         PublicIps = @(
             @{ id = $publicIpId; name = 'frontend'; type = 'microsoft.network/publicipaddresses';
-                subscriptionId = 'example'; ipAddress = $ip; prefix = ''; allocatedAddresses = @(); fqdn = ''; attachmentId = '' }
+                subscriptionId = $subscription; ipAddress = $ip; prefix = ''; allocatedAddresses = @(); fqdn = ''; attachmentId = '' }
             @{ id = $secondPublicIpId; name = 'second'; type = 'microsoft.network/publicipaddresses';
-                subscriptionId = 'example'; ipAddress = $secondIp; prefix = ''; allocatedAddresses = @(); fqdn = ''; attachmentId = '' }
+                subscriptionId = $subscription; ipAddress = $secondIp; prefix = ''; allocatedAddresses = @(); fqdn = ''; attachmentId = '' }
         )
         Owners = @(
             @{
-                id = $gatewayId; name = 'gateway'; type = 'microsoft.network/applicationgateways'; subscriptionId = 'example'
+                id = $gatewayId; name = 'gateway'; type = 'microsoft.network/applicationgateways'; subscriptionId = $subscription
                 properties = @{
                     frontendIPConfigurations = @(
                         @{ id = $publicFrontend; properties = @{ publicIPAddress = @{ id = $publicIpId.ToUpperInvariant() } } }
@@ -93,7 +94,7 @@ function Test-ApplicationGatewayListenerInventory {
                 }
             }
             @{
-                id = $otherOwnerId; name = 'other'; type = 'microsoft.network/loadbalancers'; subscriptionId = 'example'
+                id = $otherOwnerId; name = 'other'; type = 'microsoft.network/loadbalancers'; subscriptionId = $subscription
                 properties = @{ frontendIPConfigurations = @(@{ properties = @{ publicIPAddress = @{ id = $publicIpId } } }) }
             }
         )
@@ -101,13 +102,21 @@ function Test-ApplicationGatewayListenerInventory {
 
     function Invoke-ArmRequest {
         param($ArmEndpoint, $Uri)
-        if ($Uri -cne '/providers/Microsoft.Management/managementGroups/offline?api-version=2021-04-01') {
-            throw "Unexpected ARM request in offline fixture: $Uri"
+        switch -CaseSensitive ($Uri) {
+            '/providers/Microsoft.Management/managementGroups/offline?api-version=2021-04-01' {
+                return @{ name = 'offline'; properties = @{ tenantId = '22222222-2222-2222-2222-222222222222' } }
+            }
+            'https://offline.invalid/providers/Microsoft.Management/managementGroups/offline/descendants?api-version=2020-05-01' {
+                return @{ value = @(@{ id = "/subscriptions/$subscription" }); nextLink = $null }
+            }
+            default { throw "Unexpected ARM request in offline fixture: $Uri" }
         }
-        @{ name = 'offline'; properties = @{ tenantId = 'tenant' } }
     }
     function Invoke-ResourceGraph {
         param($ArmEndpoint, $ManagementGroupIdList, $Query)
+        if ($Query -ceq $script:SubscriptionCoverageQuery) {
+            return @{ id = "/subscriptions/$subscription"; subscriptionId = $subscription }
+        }
         foreach ($key in $script:Queries.Keys) {
             if ($script:Queries[$key] -ceq $Query) {
                 if ($fixtures.ContainsKey($key)) {
@@ -159,6 +168,123 @@ function Test-ApplicationGatewayListenerInventory {
 }
 
 Test-ApplicationGatewayListenerInventory
+
+function Test-ManagementGroupSubscriptionCoverage {
+    $null = . $runbook -SelfTest
+    $tenant = '00000000-0000-0000-0000-000000000001'
+    $direct = '00000000-0000-0000-0000-000000000002'
+    $nested = '00000000-0000-0000-0000-000000000003'
+    $other = '00000000-0000-0000-0000-000000000004'
+    $fixtureManagementPath = '/providers/Microsoft.Management/managementGroups'
+    $fixtureArmBase = 'https://offline.invalid'
+    $state = @{ Scenario = ''; Publishes = 0; AssetCalls = 0; PageCalls = 0 }
+
+    function Invoke-ArmRequest {
+        param($ArmEndpoint, $Uri, $Method = 'GET', $Body)
+        switch ($Uri) {
+            "${fixtureManagementPath}/parent?api-version=2021-04-01" {
+                if ($state.Scenario -eq 'MissingTenant') { return @{ name = 'parent' } }
+                return @{ name = 'parent'; properties = @{ tenantId = $tenant } }
+            }
+            "${fixtureManagementPath}/child?api-version=2021-04-01" {
+                return @{ name = 'child'; properties = @{ tenantId = $tenant } }
+            }
+            "${fixtureManagementPath}/${tenant}?api-version=2021-04-01" {
+                return @{ name = $tenant; properties = @{ tenantId = $tenant } }
+            }
+            "${fixtureArmBase}${fixtureManagementPath}/parent/descendants?api-version=2020-05-01" {
+                if ($state.Scenario -eq 'Empty') { return '{"value":[],"nextLink":null}' | ConvertFrom-Json }
+                if ($state.Scenario -eq 'ScopeLimit') {
+                    return @{ value = @(1..10001 | ForEach-Object { @{ id = '/subscriptions/{0:x8}-0000-0000-0000-000000000001' -f $_ } }) }
+                }
+                $nextLink = "${fixtureArmBase}${fixtureManagementPath}/parent/descendants?api-version=2020-05-01&`$skiptoken=next"
+                if ($state.Scenario -eq 'CrossHost') { $nextLink = $nextLink.Replace($fixtureArmBase, 'https://other.invalid') }
+                return @{ value = @(@{ id = "${fixtureManagementPath}/child" }, @{ id = "/subscriptions/$direct" }); nextLink = $nextLink }
+            }
+            "${fixtureArmBase}${fixtureManagementPath}/parent/descendants?api-version=2020-05-01&`$skiptoken=next" {
+                $state.PageCalls++
+                if ($state.Scenario -eq 'RepeatedArmLink') { return @{ value = @(); nextLink = $Uri } }
+                return @{ value = @(@{ id = "/subscriptions/$nested"; properties = @{ parent = @{ id = "${fixtureManagementPath}/child" } } }) }
+            }
+            "${fixtureArmBase}${fixtureManagementPath}/child/descendants?api-version=2020-05-01" {
+                if ($state.Scenario -eq 'Empty') { return @{ value = @() } }
+                return @{ value = @(@{ id = "/subscriptions/$nested" }) }
+            }
+            '/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01' {
+                if ($Method -cne 'POST' -or ($Body.managementGroups -join ',') -cne 'parent,child' -or
+                    $Body.Contains('subscriptions') -or $Body.options.allowPartialScopes -ne $false) {
+                    throw 'Unexpected Resource Graph scope.'
+                }
+                if ($Body.query -cne $script:SubscriptionCoverageQuery) {
+                    $state.AssetCalls++
+                    if ($state.Scenario -eq 'MissingMetadata') { return @{ data = @() } }
+                    if ($state.Scenario -eq 'AssetOutside') {
+                        return @{ data = @(@{ subscriptionId = $other }); count = 1; totalRecords = 1; resultTruncated = 'false' }
+                    }
+                    return '{"data":[],"count":0,"totalRecords":0,"resultTruncated":"false"}' | ConvertFrom-Json
+                }
+                if ($state.Scenario -eq 'Missing') {
+                    return @{ data = @(@{ id = "/subscriptions/$direct"; subscriptionId = $direct }); count = 1; totalRecords = 1; resultTruncated = 'false' }
+                }
+                if ($state.Scenario -eq 'Truncated') {
+                    return @{ data = @(); count = 0; totalRecords = 2; resultTruncated = 'true' }
+                }
+                if (-not $Body.options['$skipToken']) {
+                    return @{ data = @(@{ id = "/subscriptions/$direct"; subscriptionId = $direct }); '$skipToken' = 'next'; count = 1; totalRecords = 2; resultTruncated = 'false' }
+                }
+                if ($state.Scenario -eq 'RepeatedToken') {
+                    return @{ data = @(); '$skipToken' = 'next'; count = 0; totalRecords = 2; resultTruncated = 'false' }
+                }
+                $second = if ($state.Scenario -eq 'Unexpected') { $other } else { $nested }
+                return @{ data = @(@{ id = "/subscriptions/$second"; subscriptionId = $second }); count = 1; totalRecords = 2; resultTruncated = 'false' }
+            }
+            default { throw "Unexpected ARM request in coverage fixture: $Uri" }
+        }
+    }
+    function Publish-InventoryGeneration {
+        param($PostgresHost, $PostgresDatabase, $PostgresTokenResource, $IdentityName,
+            $GenerationId, $StartedAt, $Mappings, $Logs)
+        $state.Publishes++
+        if ($Mappings.Count -ne 0) { throw 'The two verified subscriptions in this fixture have no public assets.' }
+    }
+
+    $r = @(Invoke-InventoryScan -ManagementGroupIdList 'parent', 'child' -ArmEndpoint $fixtureArmBase)
+    $summary = $r[-1] | ConvertFrom-Json
+    if ($state.Publishes -ne 1 -or $state.PageCalls -ne 1 -or $state.AssetCalls -ne 5 -or
+        $summary.subscriptionCoverage.expected -ne 2 -or $summary.subscriptionCoverage.visible -ne 2 -or
+        $summary.mappings -ne 0) {
+        throw 'Expected full coverage of the direct and nested subscription, with overlap deduplicated and zero matching assets.'
+    }
+    $errors = [ordered]@{
+        Missing = 'Missing: 1'
+        Unexpected = 'unexpected: 1'
+        CrossHost = 'Invalid or repeated management group descendants continuation'
+        RepeatedArmLink = 'Invalid or repeated management group descendants continuation'
+        ScopeLimit = 'exceeds 10000 subscriptions'
+        Empty = 'No descendant subscriptions'
+        MissingTenant = 'Cannot verify management group identity'
+        TenantRoot = 'Tenant Root management group scanning is prohibited'
+        Truncated = 'truncated result without a continuation token'
+        RepeatedToken = 'repeated continuation token'
+        AssetOutside = 'outside the verified subscription scope'
+        MissingMetadata = 'invalid inventory pagination metadata'
+    }
+    foreach ($scenario in $errors.Keys) {
+        $state.Scenario = $scenario
+        $state.AssetCalls = 0
+        $groups = if ($scenario -eq 'TenantRoot') { @($tenant) } else { @('parent', 'child') }
+        $caught = $null
+        try { $null = Invoke-InventoryScan -ManagementGroupIdList $groups -ArmEndpoint $fixtureArmBase }
+        catch { $caught = $_.Exception.Message }
+        $expectedCalls = if ($scenario -in 'AssetOutside', 'MissingMetadata') { 1 } else { 0 }
+        if ($caught -notlike "*$($errors[$scenario])*" -or $state.Publishes -ne 1 -or $state.AssetCalls -ne $expectedCalls) {
+            throw "Coverage fixture '$scenario' did not fail before publication: $caught"
+        }
+    }
+    Write-Output "Management group subscription coverage tests passed (1 success, $($errors.Count) fail-closed scenarios)."
+}
+
+Test-ManagementGroupSubscriptionCoverage
 
 $runbookSource = Get-Content -LiteralPath $runbook -Raw
 foreach ($expected in @(

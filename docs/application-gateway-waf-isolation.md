@@ -44,26 +44,24 @@ writable settings. An earlier `Block` can still deny the request independently o
 
 ## Database and rollout
 
-For a fresh database, follow the [PostgreSQL initialization guide](postgres-control-principal.md).
-As the database administrator, apply [007](../infra/postgres/007-vm-isolation-baseline.sql) before
-[008](../infra/postgres/008-application-gateway-waf.sql). Do not edit or replay old migrations as
-part of this rollout. `008` expands `isolation.operations`'s `target_resource_type` **CHECK**
+Follow the [PostgreSQL initialization guide](postgres-control-principal.md) and the
+[WAF rollout SOP](waf-008-rollout-sop.zh-CN.md). As the database administrator, choose one route:
+run [`upgrade-to-current.sql`](../infra/postgres/upgrade-to-current.sql) for a fresh or supported
+existing database, or apply the numbered [008](../infra/postgres/008-application-gateway-waf.sql)
+only after verifying [007](../infra/postgres/007-vm-isolation-baseline.sql). Do not run both routes
+or replay 007 on an 008 database. `008` expands `isolation.operations`'s `target_resource_type` **CHECK**
 constraint from `AppService` and `VirtualMachine` to also accept `ApplicationGateway`. It is not a
 PostgreSQL enum type change. It also adds `waf_write_reconciled_at` (nullable). Existing rows,
 privileges, and `baseline_state` JSON are preserved. **Apply `008` before deploying this worker,
 even if the WAF allowlist is empty**, because the queue query reads the new column.
 
-```powershell
-psql '<approved-postgresql-connection-string>' `
-  --set ON_ERROR_STOP=on `
-  --file .\infra\postgres\008-application-gateway-waf.sql
-```
-
-Use the approved database credential mechanism; do not put credentials in command history or
-evidence. Verify `operations_target_resource_type_check` on `isolation.operations` includes all
-three values and is validated (`pg_constraint.convalidated`). The replacement commits before
-validation; if validation fails or times out, inspect the installed definition and validate that
-constraint after resolving the issue. Do not assume the first transaction rolled back.
+Run the entire chosen file on one application-database connection (for psql, `-X -v ON_ERROR_STOP=1 -f`),
+without an outer transaction. For catch-up, require `verified_version=008`,
+`waf_check_validated=true`, `control_can_update_waf_reconciliation=false`, and `UPGRADED` or
+`UP_TO_DATE`. Independently verify that the validated type CHECK includes all three values and the
+control role cannot update the reconciliation column. Installation commits before validation;
+if validation fails, inspect the actual state before retrying. Catch-up recognizes `008_unvalidated`.
+Do not put credentials in command history or evidence.
 
 Keep the WAF allowlist empty during rollout. Before enabling it, verify that every process that
 can claim from the same database queue runs a WAF-capable build with consistent settings,

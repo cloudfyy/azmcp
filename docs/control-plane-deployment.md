@@ -26,6 +26,13 @@ az login --tenant $TenantId
 az account set --subscription $SubscriptionId
 ```
 
+Treat `$ControlPlaneDeploymentName` as a required lookup key and record it in the change ticket.
+The subscription deployment resource ID is derived from the subscription and this name; it does
+not identify one immutable deployment occurrence. Reusing the same name replaces the deployment
+record returned by `az deployment sub show`. Preserve the deployment timestamp, correlation ID,
+template hash, and critical outputs immediately after every apply. Do not rely on terminal history
+or the deployment name alone to recover these values later.
+
 Fill these values into the corresponding empty entries in
 [`main.bicepparam`](../infra/control-plane/main.bicepparam), or provide them as explicit
 `--parameters` overrides during deployment. The `mcpServerClientId` comes from the server Entra
@@ -47,12 +54,13 @@ plane outputs.
   and optional `0.0.0.0` Azure-services firewall rule;
 - all MCP, Entra, PostgreSQL, isolation, and optional notification app settings;
 - optional Web App diagnostics to an existing Log Analytics workspace;
-- no App Service isolation role definition or target role assignments; those are governed
+- no App Service or VM isolation role definition or target role assignments; those are governed
   separately so application deployment cannot grant organization-wide access;
 - an optional Automation Account with system-assigned identity, secure networking/local-auth
   settings, plus the PowerShell 7.6 runtime environment, inventory Scanner Runbook shell, and
   optional recurring schedule;
-- Reader role assignments for the Automation identity on each configured scan subscription.
+- no management-group Reader assignment for the Automation identity; deploy that separately at
+  each approved non-root management group.
 
 Set `mcpWebAppName` when the MCP Web App needs an exact Azure name. Leave it empty
 to generate a name from `workloadName`, `environmentName`, the resource group, and a stable suffix.
@@ -191,12 +199,11 @@ secret. The App Service uses its managed identity for ARM, PostgreSQL, and optio
 operations. A separate MCP client registration must request/consent to the delegated scopes, or
 receive assignments for the application roles.
 
-For a fresh database, follow the [PostgreSQL initialization guide](postgres-control-principal.md)
-to create both managed-identity principals, initialize the schema and grants, and apply migrations
-[`007`](../infra/postgres/007-vm-isolation-baseline.sql) then
-[`008`](../infra/postgres/008-application-gateway-waf.sql) before starting the current worker,
-even if the WAF allowlist is empty. The guide also covers existing databases
-and optional destructive cleanup.
+Follow the [PostgreSQL initialization guide](postgres-control-principal.md) to create or verify
+both managed-identity principals and reach verified schema `008` before starting the current worker,
+even if the WAF allowlist is empty. Use the recommended
+[`upgrade-to-current.sql`](../infra/postgres/upgrade-to-current.sql) or the documented numbered
+migration route, not both. For WAF enablement and rollback, see the [WAF rollout SOP](waf-008-rollout-sop.zh-CN.md).
 The Chinese [PostgreSQL initialization and cleanup guide](postgres-initialization-cleanup.zh-CN.md)
 provides a step-by-step initialization, validation, reset, and rebuild runbook.
 
@@ -227,6 +234,28 @@ az deployment sub create `
   --template-file .\infra\control-plane\main.bicep `
   --parameters .\infra\control-plane\main.bicepparam
 ```
+
+Immediately save a create-only deployment receipt. At this point the application package,
+published Runbook, and PostgreSQL `008` evidence are not expected to be ready, so the checker
+normally exits with warning code `10`; any `FAIL` is still a deployment blocker:
+
+```powershell
+$ReceiptDirectory = '.\.work\deployment-receipts'
+$ReceiptStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$InfrastructureReceipt = Join-Path $ReceiptDirectory "$ControlPlaneDeploymentName-$ReceiptStamp-infrastructure.json"
+
+pwsh -NoProfile -File .\scripts\Test-ControlPlaneDeployment.ps1 `
+  -SubscriptionId $SubscriptionId `
+  -DeploymentName $ControlPlaneDeploymentName `
+  -ExpectedResourceGroupName $ResourceGroupName `
+  -DeploymentReceiptPath $InfrastructureReceipt `
+  -SkipHttp `
+  -SkipAutomation
+```
+
+The checker refuses to overwrite an existing receipt. Keep the receipt with the change record; it
+contains resource IDs, principal IDs, endpoints and deployment metadata, but no access token or
+database credential.
 
 The deployment reconciles the existing PostgreSQL service and App Service, creates the Automation
 Account only when no existing resource ID is supplied, and configures the Runbook child resources.
@@ -711,6 +740,31 @@ pwsh -NoProfile -File .\scripts\Deploy-InventoryRunbook.ps1 `
 publication before enabling a schedule.
 
 ## Deployment completion checklist
+
+Before declaring completion, export the final row from `upgrade-to-current.sql` as a JSON object
+with the fields `verified_version`, `waf_check_validated`,
+`control_can_update_waf_reconciliation`, and `result`. Save it as a non-secret DBA verification
+receipt. Then run the unified read-only check with a new create-only deployment receipt path:
+
+```powershell
+$FinalReceipt = Join-Path $ReceiptDirectory "$ControlPlaneDeploymentName-$ReceiptStamp-final.json"
+
+pwsh -NoProfile -File .\scripts\Test-ControlPlaneDeployment.ps1 `
+  -SubscriptionId $SubscriptionId `
+  -DeploymentName $ControlPlaneDeploymentName `
+  -ExpectedResourceGroupName $ResourceGroupName `
+  -DeploymentReceiptPath $FinalReceipt `
+  -DatabaseVerificationPath '<008-verification.json>'
+```
+
+The summary uses `PASS`, `WARN`, and `FAIL`. Exit code `0` means all selected checks passed, `10`
+means evidence is missing or a non-blocking drift needs review, and `20` means a blocking mismatch.
+The script performs Azure and HTTP reads only; the optional receipt is the only local write.
+It does not prove the deployed ZIP hash, inspect isolation RBAC assignments, query PostgreSQL by
+itself, compare the published Runbook body with the repository, or prove that the Worker has
+claimed an operation. Retain the package hash and deployment record, provide the independent
+database verification JSON, and complete the RBAC, Runbook publication, Worker-log, and preview
+checks below. A clean checker result is not a substitute for those evidence layers.
 
 Do not consider the rollout complete until:
 

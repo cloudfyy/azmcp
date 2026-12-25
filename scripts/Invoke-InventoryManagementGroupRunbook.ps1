@@ -66,9 +66,10 @@ if ($LASTEXITCODE -ne 0 -or -not $armToken) {
 }
 $headers = @{ Authorization = "Bearer $armToken" }
 $jobId = [guid]::NewGuid()
-$jobUri = $ArmEndpoint.TrimEnd('/') + $accountId + "/jobs/$jobId?api-version=2024-10-23"
+$jobUri = $ArmEndpoint.TrimEnd('/') + $accountId + "/jobs/${jobId}?api-version=2024-10-23"
 $parameters = [ordered]@{
     ManagementGroupIds = $normalizedManagementGroupIds -join ','
+    ArmEndpoint = $ArmEndpoint
     PostgresDatabase = $PostgresDatabase
     IdentityName = $IdentityName
     DnsParallelism = $DnsParallelism.ToString()
@@ -94,8 +95,19 @@ if (-not $PSCmdlet.ShouldProcess("$RunbookName in $automationAccountName", $acti
     return
 }
 
+if ($Publish) {
+    $localSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\infra\runbooks\Scan-AzurePublicInventory.ps1') -Raw
+    $contentUri = $ArmEndpoint.TrimEnd('/') + $accountId +
+        '/runbooks/' + [uri]::EscapeDataString($RunbookName) + '/content?api-version=2024-10-23'
+    $publishedSource = Invoke-RestMethod -Method Get -Uri $contentUri -Headers $headers -MaximumRedirection 0
+    if ($publishedSource -isnot [string] -or
+        $publishedSource.Replace("`r`n", "`n").Trim() -cne $localSource.Replace("`r`n", "`n").Trim()) {
+        throw 'The published Runbook differs from the local inventory source. Verify and publish the approved source before starting a database publication job.'
+    }
+}
+
 Write-Host "Starting Automation job $jobId..."
-Invoke-RestMethod -Method Put -Uri $jobUri -Headers $headers `
+Invoke-RestMethod -Method Put -Uri $jobUri -Headers $headers -MaximumRedirection 0 `
     -ContentType 'application/json; charset=utf-8' `
     -Body ([System.Text.Encoding]::UTF8.GetBytes(
             ($body | ConvertTo-Json -Depth 10 -Compress))) | Out-Null
@@ -103,7 +115,7 @@ Invoke-RestMethod -Method Put -Uri $jobUri -Headers $headers `
 $deadline = [DateTimeOffset]::UtcNow.AddMinutes($TimeoutMinutes)
 $terminalStates = @('Completed', 'Failed', 'Stopped', 'Suspended')
 do {
-    $job = Invoke-RestMethod -Method Get -Uri $jobUri -Headers $headers
+    $job = Invoke-RestMethod -Method Get -Uri $jobUri -Headers $headers -MaximumRedirection 0
     $status = [string] $job.properties.status
     Write-Host "Automation job status: $status"
     if ($status -in $terminalStates) {
@@ -116,22 +128,32 @@ do {
 } while ($true)
 
 $streamUri = $ArmEndpoint.TrimEnd('/') + $accountId + "/jobs/$jobId/streams?api-version=2024-10-23"
+$streamEndpoint = [uri] $streamUri
 $streamTexts = [System.Collections.Generic.List[string]]::new()
+$streamPages = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 $next = $streamUri
 while ($next) {
-    $page = Invoke-RestMethod -Method Get -Uri $next -Headers $headers
+    $pageUri = [uri]::new($streamEndpoint, $next)
+    if ($pageUri.GetLeftPart([UriPartial]::Authority) -ine $streamEndpoint.GetLeftPart([UriPartial]::Authority) -or
+        $pageUri.UserInfo -or $pageUri.Fragment -or $pageUri.AbsolutePath -ine $streamEndpoint.AbsolutePath -or
+        -not $streamPages.Add($pageUri.AbsoluteUri)) {
+        throw "Automation job $jobId returned an invalid or repeated stream continuation; inspect the original job."
+    }
+    $page = Invoke-RestMethod -Method Get -Uri $pageUri.AbsoluteUri -Headers $headers -MaximumRedirection 0
     foreach ($stream in @($page.value)) {
-        $text = [string] $stream.properties.streamText
+        $properties = $stream.properties.PSObject.Properties
+        $text = if ($properties['streamText']) { [string] $properties['streamText'].Value } else { '' }
         if (-not $text) {
-            $streamId = [string] $stream.properties.jobStreamId
-            if (-not $streamId -and $stream.id) {
-                $streamId = ([string] $stream.id -split '/')[-1]
+            $streamId = if ($properties['jobStreamId']) { [string] $properties['jobStreamId'].Value } else { '' }
+            if (-not $streamId -and $stream.PSObject.Properties['id']) {
+                $streamId = ([string] $stream.PSObject.Properties['id'].Value -split '/')[-1]
             }
             if ($streamId) {
                 $detailUri = $ArmEndpoint.TrimEnd('/') + $accountId +
-                    "/jobs/$jobId/streams/$streamId?api-version=2024-10-23"
-                $detail = Invoke-RestMethod -Method Get -Uri $detailUri -Headers $headers
-                $text = [string] $detail.properties.streamText
+                    "/jobs/$jobId/streams/$([uri]::EscapeDataString($streamId))?api-version=2024-10-23"
+                $detail = Invoke-RestMethod -Method Get -Uri $detailUri -Headers $headers -MaximumRedirection 0
+                $bodyProperty = $detail.properties.PSObject.Properties['streamText']
+                if ($bodyProperty) { $text = [string] $bodyProperty.Value }
             }
         }
         if ($text) {
@@ -139,7 +161,8 @@ while ($next) {
             Write-Host $text
         }
     }
-    $next = [string] $page.nextLink
+    $linkProperty = $page.PSObject.Properties['nextLink']
+    $next = if ($linkProperty) { [string] $linkProperty.Value } else { '' }
 }
 
 if ($status -ne 'Completed') {
@@ -172,12 +195,22 @@ foreach ($managementGroupId in $normalizedManagementGroupIds) {
 if ([int] $summary.hostNames -gt $MaxHostNames) {
     throw "Inventory summary exceeds MaxHostNames: $($summary.hostNames)."
 }
+$coverage = $summary.PSObject.Properties['subscriptionCoverage']
+if (-not $coverage -or $null -eq $coverage.Value -or
+    $coverage.Value.PSObject.Properties.Name -notcontains 'expected' -or
+    $coverage.Value.PSObject.Properties.Name -notcontains 'visible' -or
+    [int] $coverage.Value.expected -le 0 -or [int] $coverage.Value.expected -gt 10000 -or
+    [int] $coverage.Value.expected -ne [int] $coverage.Value.visible) {
+    throw "Automation job $jobId completed without verified subscription coverage. Check the published Runbook and inspect the original job before running again."
+}
 
 [PSCustomObject]@{
     JobId = $jobId
     Status = $status
     Published = [bool] $Publish
     ManagementGroupIds = $actualManagementGroupIds
+    ExpectedSubscriptions = [int] $coverage.Value.expected
+    VisibleSubscriptions = [int] $coverage.Value.visible
     HostNames = [int] $summary.hostNames
     Mappings = [int] $summary.mappings
     UniqueIps = [int] $summary.uniqueIps

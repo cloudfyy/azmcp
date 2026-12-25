@@ -356,6 +356,7 @@ function Invoke-ArmRequest {
             Method = $Method
             Uri = $url
             Headers = @{ Authorization = "Bearer $(Get-ManagedIdentityToken -Resource $ArmEndpoint)" }
+            MaximumRedirection = 0
             SkipHttpErrorCheck = $true
             StatusCodeVariable = 'statusCode'
             ResponseHeadersVariable = 'responseHeaders'
@@ -412,12 +413,76 @@ function Get-ArmList {
         [string] $Uri
     )
 
-    $next = $Uri
+    $expectedUri = [uri]::new([uri] $ArmEndpoint, $Uri)
+    $visited = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $next = $expectedUri.AbsoluteUri
     while ($next) {
-        $page = Invoke-ArmRequest -ArmEndpoint $ArmEndpoint -Uri $next
-        @(Get-ObjectValue $page @('value'))
+        $pageUri = [uri]::new($expectedUri, $next)
+        if ($pageUri.GetLeftPart([UriPartial]::Authority) -ine $expectedUri.GetLeftPart([UriPartial]::Authority) -or
+            $pageUri.UserInfo -or $pageUri.Fragment -or $pageUri.AbsolutePath -ine $expectedUri.AbsolutePath -or
+            -not $visited.Add($pageUri.AbsoluteUri)) {
+            throw 'Invalid or repeated ARM list continuation.'
+        }
+        $page = Invoke-ArmRequest -ArmEndpoint $ArmEndpoint -Uri $pageUri.AbsoluteUri
+        Get-InventoryResponseArray $page 'value' | ForEach-Object { $_ }
         $next = [string] (Get-ObjectValue $page @('nextLink'))
     }
+}
+
+function Get-InventoryResponseArray {
+    param([object] $Response, [string] $Name)
+
+    $items = if ($Response -is [System.Collections.IDictionary]) {
+        ,$Response[$Name]
+    }
+    elseif ($null -ne $Response -and $Response.PSObject.Properties[$Name]) {
+        ,$Response.PSObject.Properties[$Name].Value
+    }
+    if ($items -isnot [array]) {
+        throw "Expected an array named '$Name' in the inventory API response."
+    }
+    return ,$items
+}
+
+function Get-ManagementGroupSubscriptionIds {
+    param([string] $ArmEndpoint, [string[]] $ManagementGroupIdList)
+
+    $baseUri = [uri] $ArmEndpoint
+    $ids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($managementGroupId in $ManagementGroupIdList) {
+        $path = "/providers/Microsoft.Management/managementGroups/$managementGroupId/descendants"
+        $expectedUri = [uri]::new($baseUri, "${path}?api-version=2020-05-01")
+        $next = $expectedUri.AbsoluteUri
+        $visited = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        while ($next) {
+            $uri = [uri]::new($expectedUri, $next)
+            if ($uri.GetLeftPart([UriPartial]::Authority) -ine $expectedUri.GetLeftPart([UriPartial]::Authority) -or
+                $uri.UserInfo -or $uri.Fragment -or $uri.AbsolutePath -ine $expectedUri.AbsolutePath -or
+                -not $visited.Add($uri.AbsoluteUri)) {
+                throw 'Invalid or repeated management group descendants continuation.'
+            }
+            $page = Invoke-ArmRequest -ArmEndpoint $ArmEndpoint -Uri $uri.AbsoluteUri
+            foreach ($member in (Get-InventoryResponseArray $page 'value')) {
+                $id = [string] (Get-ObjectValue $member @('id'))
+                if ($id -match '^/providers/Microsoft\.Management/managementGroups/[^/]+$') {
+                    continue
+                }
+                if ($id -notmatch '^/subscriptions/([^/]+)$') {
+                    throw 'Unexpected management group descendant resource ID.'
+                }
+                $subscription = [guid]::Empty
+                if (-not [guid]::TryParseExact($Matches[1], 'D', [ref] $subscription) -or $subscription -eq [guid]::Empty) {
+                    throw 'Invalid management group descendant subscription ID.'
+                }
+                [void] $ids.Add($subscription.ToString('D'))
+                if ($ids.Count -gt 10000) {
+                    throw 'Management group inventory scope exceeds 10000 subscriptions; split it into approved non-root scopes before scanning.'
+                }
+            }
+            $next = [string] (Get-ObjectValue $page @('nextLink'))
+        }
+    }
+    $ids | Sort-Object
 }
 
 function Invoke-ResourceGraph {
@@ -428,11 +493,13 @@ function Invoke-ResourceGraph {
     )
 
     $skipToken = $null
+    $visited = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     $rows = [System.Collections.Generic.List[object]]::new()
     do {
         $options = [ordered]@{
             '$top' = 1000
             resultFormat = 'objectArray'
+            allowPartialScopes = $false
         }
         if ($skipToken) {
             $options['$skipToken'] = $skipToken
@@ -444,19 +511,39 @@ function Invoke-ResourceGraph {
                     query = $Query
                     options = $options
                 })
-        foreach ($row in @(Get-ObjectValue $page @('data'))) {
+        $pageRows = Get-InventoryResponseArray $page 'data'
+        $resultTruncated = $false
+        $totalRecords = 0L
+        $pageCount = 0L
+        if (-not [bool]::TryParse([string] (Get-ObjectValue $page @('resultTruncated')), [ref] $resultTruncated) -or
+            -not [long]::TryParse([string] (Get-ObjectValue $page @('totalRecords')), [ref] $totalRecords) -or
+            -not [long]::TryParse([string] (Get-ObjectValue $page @('count')), [ref] $pageCount) -or
+            $pageCount -ne $pageRows.Count -or $totalRecords -lt $pageCount) {
+            throw 'Resource Graph returned invalid inventory pagination metadata.'
+        }
+        foreach ($row in $pageRows) {
+            if ($null -eq $row) {
+                throw 'Resource Graph returned a null inventory row.'
+            }
             $rows.Add($row)
         }
         $skipToken = [string] (Get-ObjectValue $page @('$skipToken'))
-        $resultTruncated = $false
-        [void] [bool]::TryParse([string] (Get-ObjectValue $page @('resultTruncated')), [ref] $resultTruncated)
-        $totalRecords = [int] (Get-ObjectValue $page @('totalRecords'))
-        if (($resultTruncated -or ($totalRecords -gt $rows.Count)) -and -not $skipToken) {
-            throw 'Resource Graph reported a truncated result without a continuation token.'
+        if ($skipToken -and -not $visited.Add($skipToken)) {
+            throw 'Resource Graph returned a repeated continuation token.'
+        }
+        if (-not $skipToken -and ($resultTruncated -or $totalRecords -ne $rows.Count)) {
+            throw 'Resource Graph reported a truncated result without a continuation token or an inconsistent total.'
         }
     } while ($skipToken)
     $rows.ToArray()
 }
+
+$script:SubscriptionCoverageQuery = @'
+ResourceContainers
+| where type =~ 'microsoft.resources/subscriptions'
+| project id, subscriptionId
+| order by id asc
+'@
 
 $script:Queries = [ordered]@{
     PublicIps = @'
@@ -962,21 +1049,56 @@ function Invoke-InventoryScan {
     foreach ($managementGroupId in $ManagementGroupIdList) {
         $metadata = Invoke-ArmRequest -ArmEndpoint $ArmEndpoint `
             -Uri "/providers/Microsoft.Management/managementGroups/${managementGroupId}?api-version=2021-04-01"
-        $tenantId = [string] (Get-ObjectValue $metadata @('properties', 'tenantId'))
-        if ($tenantId -and [string] $metadata.name -ieq $tenantId) {
+        $tenantIdText = [string] (Get-ObjectValue $metadata @('properties', 'tenantId'))
+        $tenantId = [guid]::Empty
+        if ([string] (Get-ObjectValue $metadata @('name')) -ine $managementGroupId -or
+            -not [guid]::TryParseExact($tenantIdText, 'D', [ref] $tenantId) -or $tenantId -eq [guid]::Empty) {
+            throw 'Cannot verify management group identity and Tenant Root protection.'
+        }
+        if ($managementGroupId -ieq $tenantId.ToString('D')) {
             throw 'Tenant Root management group scanning is prohibited.'
         }
         $managementGroups[$managementGroupId] = [PSCustomObject]@{
             ManagementGroupId = [string] $metadata.name
             DisplayName = [string] (Get-ObjectValue $metadata @('properties', 'displayName'))
-            TenantId = $tenantId
+            TenantId = $tenantIdText
         }
+    }
+
+    $expectedSubscriptions = @(Get-ManagementGroupSubscriptionIds -ArmEndpoint $ArmEndpoint `
+            -ManagementGroupIdList $ManagementGroupIdList)
+    if ($expectedSubscriptions.Count -eq 0) {
+        throw 'No descendant subscriptions were returned for the requested management groups; refusing to publish an empty inventory scope.'
+    }
+    $visibleSubscriptions = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($row in @(Invoke-ResourceGraph -ArmEndpoint $ArmEndpoint -ManagementGroupIdList $ManagementGroupIdList `
+                -Query $script:SubscriptionCoverageQuery)) {
+        $subscription = [guid]::Empty
+        if (-not [guid]::TryParseExact([string] (Get-ObjectValue $row @('subscriptionId')), 'D', [ref] $subscription) -or
+            $subscription -eq [guid]::Empty -or [string] (Get-ObjectValue $row @('id')) -ine "/subscriptions/$subscription") {
+            throw 'Resource Graph returned an invalid subscription container.'
+        }
+        [void] $visibleSubscriptions.Add($subscription.ToString('D'))
+    }
+    $expectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $expectedSet.UnionWith([string[]] $expectedSubscriptions)
+    if (-not $expectedSet.SetEquals($visibleSubscriptions)) {
+        $missing = @($expectedSubscriptions | Where-Object { -not $visibleSubscriptions.Contains($_) })
+        $unexpected = @($visibleSubscriptions | Where-Object { -not $expectedSet.Contains($_) } | Sort-Object)
+        $missingSample = ($missing | Select-Object -First 10) -join ', '
+        $unexpectedSample = ($unexpected | Select-Object -First 10) -join ', '
+        throw "Management group subscription coverage mismatch. Missing: $($missing.Count) [$missingSample]; unexpected: $($unexpected.Count) [$unexpectedSample]. No inventory generation was published."
     }
 
     $data = [ordered]@{}
     foreach ($name in $script:Queries.Keys) {
         $data[$name] = @(Invoke-ResourceGraph -ArmEndpoint $ArmEndpoint `
                 -ManagementGroupIdList $ManagementGroupIdList -Query $script:Queries[$name])
+        foreach ($row in $data[$name]) {
+            if (-not $expectedSet.Contains([string] (Get-ObjectValue $row @('subscriptionId')))) {
+                throw "Resource Graph $name returned a resource outside the verified subscription scope; no inventory generation was published."
+            }
+        }
         Write-Output "Resource Graph $name returned $($data[$name].Count) rows."
     }
 
@@ -1260,6 +1382,7 @@ function Invoke-InventoryScan {
         startedAt = $startedAt.ToString('o')
         completedAt = [DateTimeOffset]::UtcNow.ToString('o')
         managementGroups = @($managementGroups.Keys)
+        subscriptionCoverage = [ordered]@{ expected = $expectedSet.Count; visible = $visibleSubscriptions.Count }
         graphRows = [ordered]@{}
         endpointResources = $endpointCount
         hostNames = $hostNames.Count

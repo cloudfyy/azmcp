@@ -129,7 +129,7 @@ $PublishedInventory = & .\scripts\Invoke-InventoryManagementGroupRunbook.ps1 `
   -Confirm:$false
 ```
 
-检查 `$Validation` 和 `$PublishedInventory` 的 `Status`、`ManagementGroupIds`、`HostNames`、`Mappings`、`UniqueIps` 和 `GenerationId`。默认 `MaxHostNames=50000`、`DnsParallelism=12`。
+先回读并验证发布的是含订阅覆盖核验的新版 Runbook。使用 `-Publish` 时，启动器会在创建 Job 前读取并比对已发布正文与同一工作树的本地 Runbook；执行者必须有相应读取权限，操作窗口禁止并发重新发布正文。检查 `$Validation` 和 `$PublishedInventory` 的 `Status`、`ManagementGroupIds`、`ExpectedSubscriptions`、`VisibleSubscriptions`、`HostNames`、`Mappings`、`UniqueIps` 和 `GenerationId`。两个订阅计数必须相等且非零，并和独立审批的后代清单一致。默认 `MaxHostNames=50000`、`DnsParallelism=12`。
 
 详细手工步骤仍保留在后续章节，用于变更审批、逐项审计和脚本失败时的故障定位。
 
@@ -460,6 +460,7 @@ Azure Portal 作为脚本失败时的手工回退路径。打开：
 
 - 每个 ARG 查询均输出返回行数；
 - 最终摘要包含正确的 `managementGroups`；
+- `subscriptionCoverage.expected` 和 `subscriptionCoverage.visible` 均等于批准的去重后代订阅数。验证至少包含直接成员、嵌套成员和一个没有匹配公网资源的订阅。不把映射数当作订阅覆盖数；覆盖不一致或范围超 10,000 应在发布前停止；
 - `hostNames` 不超过 `50000`；
 - `mappings` 和 `uniqueIps` 与预期资产规模相符；
 - 不出现 `AuthorizationFailed`；
@@ -532,6 +533,7 @@ SELECT
     observed_at,
     level,
     message::jsonb -> 'managementGroups' AS management_groups,
+    message::jsonb -> 'subscriptionCoverage' AS subscription_coverage,
     message::jsonb -> 'graphRows' AS graph_rows,
     message::jsonb ->> 'hostNames' AS host_names,
     message::jsonb ->> 'mappings' AS mappings
@@ -611,6 +613,7 @@ az role assignment delete --ids '<confirmed-old-subscription-reader-assignment-i
 | `AuthorizationFailed` | 管理组 Reader 缺失、主体错误或 RBAC 尚未传播 | 核对精确 principal/scope/role，等待传播后重试 |
 | Tenant Root 被拒绝 | 使用了租户根管理组 | 改为批准的业务管理组，不放宽保护 |
 | ARG 返回 truncated 且无 token | 查询分页无法继续 | 停止发布并保留旧代次，修复查询后重试 |
+| `subscription coverage mismatch` 或超过 10,000 订阅 | ARM 后代与 ARG 可见订阅不一致，或超出单次范围上限 | 不发布。按 ID 核查继承 Reader、层级与索引延迟；超限使用经审批的分区，不准许部分结果冒充完整 |
 | 主机名超过 50000 | 超出本次安全上限 | 不发布不完整代次；重新评估范围或设计分区扫描 |
 | `DNS resolution failed` | DoH 和系统 DNS 均失败或存在瞬时解析错误 | 核对网络与 DNS，重试；旧完整代次仍保留 |
 | PostgreSQL 发布失败 | 数据库令牌、网络或权限异常 | 修复后重跑；事务会回滚新代次 |
