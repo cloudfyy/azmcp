@@ -26,7 +26,7 @@ public sealed class McpToolRouter(
         {
             tools.Add(IsolateCommand.CreateToolDefinition(IsolationTargetType.AppService));
             tools.Add(IsolateCommand.CreateToolDefinition(IsolationTargetType.VirtualMachine));
-            if (isolationSettings.GatewayWafEnabled)
+            if (isolationSettings.GatewayIsolationEnabled)
             {
                 tools.Add(IsolateCommand.CreateToolDefinition(IsolationTargetType.ApplicationGateway));
             }
@@ -44,7 +44,7 @@ public sealed class McpToolRouter(
         {
             IsolateCommand.AppServiceToolName
                 or IsolateCommand.VirtualMachineToolName
-                or IsolateCommand.GatewayWafToolName
+                or IsolateCommand.GatewayToolName
                 or IsolateCommand.LegacyAppServiceToolName =>
                 isolateCommand.CallToolAsync(request, cancellationToken),
             _ => ValueTask.FromResult(new CallToolResult

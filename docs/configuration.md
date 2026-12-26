@@ -35,8 +35,8 @@ Values shown for `appsettings.json` are the committed defaults.
 | `Isolation:ArmApiVersion` | `Isolation__ArmApiVersion` | `2024-04-01` | ARM API version used for Web App and Function App isolation. |
 | `Isolation:ComputeArmApiVersion` | `Isolation__ComputeArmApiVersion` | `2024-07-01` | ARM API version used to read VM network profiles. |
 | `Isolation:NetworkArmApiVersion` | `Isolation__NetworkArmApiVersion` | `2024-05-01` | ARM API version used for NIC and NSG operations. |
-| `Isolation:GatewayWafArmApiVersion` | `Isolation__GatewayWafArmApiVersion` | `2024-05-01` | Independently pinned ARM API version for Application Gateway and WAF Policy. Validate in the destination cloud before enabling this capability. |
-| `Isolation:GatewayWafPolicyIds` | `Isolation__GatewayWafPolicyIds__0` | empty array | Exact approved WAF Policy IDs. Empty disables hostname blocking; see [the production gate](application-gateway-waf-isolation.md#lab-acceptance-and-production-gate). |
+| `Isolation:GatewayEnabled` | `Isolation__GatewayEnabled` | `false` | Enables `isolate_application_gateway` when base isolation is also enabled. Keep false until the [NSG production gate](application-gateway-v2-nsg-isolation.md#azure-china真实验收门禁) passes. |
+| `Isolation:GatewayArmApiVersion` | `Isolation__GatewayArmApiVersion` | `2024-05-01` | Independently pinned ARM API version for Application Gateway, subnet, and NSG operations. Validate in the destination cloud before enabling this capability. |
 | `Isolation:ProtectedResourceIds` | `Isolation__ProtectedResourceIds__0` | empty array | Configurable exact resource-ID blocklist used to protect control-plane resources from isolation tools. Include the Automation Account, PostgreSQL server, and control App Service. The control-plane Bicep derives all three IDs automatically. |
 | `Isolation:LogToPostgres` | `Isolation__LogToPostgres` | `true` | Writes structured Serilog events to `isolation.service_logs` when isolation is enabled. |
 | `Isolation:Notification:Enabled` | `Isolation__Notification__Enabled` | `false` | Enables terminal-operation email only when at least one recipient is configured. |
@@ -112,7 +112,7 @@ dotnet .\azmcp-quar.dll [server start] [--urls <binding>] [--read-only]
 | Option | Default | Description |
 | --- | --- | --- |
 | `--urls` | `http://localhost:5000` | One HTTPS origin or HTTP loopback origin, without a path other than `/`, user info, query, or fragment. |
-| `--read-only` | off | Hide both isolation tools, reject tool calls, and do not start the PostgreSQL worker. |
+| `--read-only` | off | Hide all isolation tools, reject tool calls, and do not start the PostgreSQL worker. |
 
 Specify each option at most once. `--urls` sets the listener, whereas `Mcp__Resource` is the
 externally visible resource identifier advertised to clients.
@@ -122,7 +122,7 @@ externally visible resource identifier advertised to clients.
 The credential chain tries environment credentials, managed identity, then Azure CLI.
 For managed identity, leave `AzureAuth__ManagedIdentityClientId` empty for the system-assigned
 identity or set it to the user-assigned identity's client ID. The isolation control identity
-requires the resource-specific App Service or VM role (as applicable) and the PostgreSQL grants documented in the
+requires the resource-specific App Service, VM, or Application Gateway role (as applicable) and the PostgreSQL grants documented in the
 [isolation guide](isolation-mcp.md); it must not be granted permission to the protected
 control App Service.
 

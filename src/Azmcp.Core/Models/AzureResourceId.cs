@@ -28,8 +28,32 @@ public static partial class AzureResourceId
     public static bool TryValidateApplicationGateway(string value) =>
         IsTopLevelNetworkResource(value, "applicationGateways");
 
-    public static bool TryValidateGatewayWafPolicy(string value) =>
-        IsTopLevelNetworkResource(value, "applicationGatewayWebApplicationFirewallPolicies");
+    public static bool TryValidateNetworkSecurityGroup(string value) =>
+        IsTopLevelNetworkResource(value, "networkSecurityGroups");
+
+    public static bool TryValidateVirtualNetworkSubnet(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !value.StartsWith('/'))
+        {
+            return false;
+        }
+
+        var parts = value.TrimEnd('/').Split('/');
+        return parts.Length == 11 && TryValidateArmResource(value)
+            && parts[6].Equals("Microsoft.Network", StringComparison.OrdinalIgnoreCase)
+            && parts[7].Equals("virtualNetworks", StringComparison.OrdinalIgnoreCase)
+            && parts[9].Equals("subnets", StringComparison.OrdinalIgnoreCase)
+            && parts[4].Length <= 90 && parts[8].Length <= 128 && parts[10].Length <= 80
+            && parts[4].All(IsNetworkNameCharacter)
+            && parts[8].All(IsNetworkNameCharacter)
+            && parts[10].All(IsNetworkNameCharacter)
+            && parts[4] is not ("." or "..")
+            && parts[8] is not ("." or "..")
+            && parts[10] is not ("." or "..");
+    }
+
+    private static bool IsNetworkNameCharacter(char value) =>
+        char.IsAsciiLetterOrDigit(value) || value is '_' or '.' or '(' or ')' or '-';
 
     private static bool IsTopLevelNetworkResource(string value, string type)
     {
@@ -43,7 +67,7 @@ public static partial class AzureResourceId
             && parts[6].Equals("Microsoft.Network", StringComparison.OrdinalIgnoreCase)
             && parts[7].Equals(type, StringComparison.OrdinalIgnoreCase)
             && parts[4].Length <= 90 && parts[8].Length <= 128
-            && parts[4].All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '(' or ')' or '-')
+            && parts[4].All(IsNetworkNameCharacter)
             && parts[8].All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-')
             && parts[4] is not ("." or "..") && parts[8] is not ("." or "..");
     }

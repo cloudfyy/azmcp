@@ -1,6 +1,7 @@
 # Azure resource isolation through MCP
 
-The `isolate_web_or_function_app` and `isolate_virtual_machine` tools are hosted by the existing
+The `isolate_web_or_function_app`, `isolate_virtual_machine`, and optional
+`isolate_application_gateway` tools are hosted by the existing
 ASP.NET Core MCP server. This is **not** a second REST service: App Service runs the control
 application in HTTP mode, clients call the same `/mcp` endpoint, and MCP tool discovery exposes
 both tools when isolation is enabled and authorized. Both tools share the same operation service,
@@ -11,9 +12,10 @@ used for VM operations. New clients should select the matching resource-specific
 endpoint itself remains `/mcp`.
 Clients do not download an executable; they configure an HTTP MCP URL and OAuth authentication.
 
-An optional third tool, [`isolate_application_gateway_hostname`](application-gateway-waf-isolation.md),
-blocks one exact hostname through a qualified WAF v2 policy. It is disabled by default and
-requires migration `008`, approved policy IDs, scoped permissions, and real-cloud acceptance.
+The optional [`isolate_application_gateway`](application-gateway-v2-nsg-isolation.md) tool attaches
+an operation-specific inbound deny-all NSG to a dedicated `Standard_v2` or `WAF_v2` gateway subnet.
+It replaces the former WAF hostname tool, is disabled by default, reuses schema `008`, and requires
+scoped permissions plus real-cloud acceptance.
 
 The implementation does not deploy the control App Service or grant Azure write permission. The repository
 contains the application integration, SQL migration, tests, and App Service-compatible
@@ -37,12 +39,43 @@ The output contains resource IDs only and no credentials.
 Each resource-specific tool manages the same operation lifecycle:
 
 1. `preview` resolves an IP or hostname against the latest complete PostgreSQL inventory generation,
-   or verifies a direct Web App, Function App, or Virtual Machine resource ID with Azure Resource Manager (ARM).
+  or verifies a direct Web App, Function App, Virtual Machine, or Application Gateway resource ID with Azure Resource Manager (ARM).
 2. `confirm` validates caller, approval, operation ID, and plan digest, then atomically queues the
    operation without waiting for Azure.
 3. `status` reads the operation result produced by the PostgreSQL Worker.
 4. `cancel` atomically cancels an operation that remains `PendingApproval` or `Queued`.
 5. `query` returns the caller's operations for an exact IP address, hostname, or resource ID.
+
+The four supported resource categories use three public tools: Web App and Function App share
+`isolate_web_or_function_app`, Virtual Machine uses `isolate_virtual_machine`, and Application
+Gateway uses the optional `isolate_application_gateway`. Their Azure writes and readback criteria
+differ, but a change operation follows the same preview, approval, confirm, Worker, and status
+lifecycle. `needs-selection` pauses before a plan exists. An App Service preview can return
+`already-isolated` when public access is already disabled; that is a successful no-change result,
+so clients must stop rather than re-enable the resource merely to exercise an isolation transition.
+
+For normal client use, the completion boundary is a terminal `status=Isolated` returned for the
+confirmed operation. A raw ARM write response (`200`, `201`, or `202`) is not sufficient because
+the provider may still be converging; the Worker performs the required ARM readback before it
+records `Isolated`. After that terminal result, clients and Agents should stop by default. They do
+not need to repeat the ARM GET, inspect PostgreSQL or Activity Log, probe a website or port, query
+history, restore the resource, or collect a release-acceptance evidence matrix.
+
+Those additional checks belong to separate, explicitly selected scopes: deployment/RBAC/database
+acceptance, incident reconciliation, optional data-plane proof, or disposable-fixture cleanup.
+They must not be inferred merely because the target is an Application Gateway, WAF, VM, Web App,
+or Function App. `Isolated` proves the requested Azure configuration was read back; it does not
+claim that every existing connection has drained or that an application-level probe returns a
+particular status. A customer who needs that stronger claim can request data-plane validation as
+an independent step.
+
+Disposable-fixture automation is intentionally outside the MCP operation contract. A release or
+development harness may discover or create an owned fixture, start it, prepare an open baseline,
+run independent data-plane probes, restore the original state, and delete resources it created.
+That harness must never apply those preparation steps to an ordinary customer target. HTTP `400`
+or `404` usually proves that an HTTP endpoint was reached and rejected the request; it is not a
+generic isolation success signal. The expected data-plane result must be defined per resource and
+test topology before probing.
 
 The server:
 
@@ -52,6 +85,9 @@ The server:
 - supports Virtual Machines by creating a dedicated direction-specific deny-all NSG for each NIC
   and conditionally associating it with that NIC; VM preview defaults to inbound and accepts
   `inbound`, `outbound`, or explicit full-isolation `both`;
+- supports `Standard_v2` and `WAF_v2` Application Gateways on dedicated subnets by creating an
+  operation-specific NSG with required platform inbound allows, deny-all remaining inbound, and
+  copied custom outbound rules;
 - rejects apps hosted in an App Service Environment (ASE) during preview and checks again before
   the worker writes to ARM;
 - rejects the protected Automation Account, PostgreSQL server, and control App Service;
@@ -68,7 +104,8 @@ The server:
   have reached Azure; terminal operations cannot be cancelled;
 - scopes task queries to the authenticated caller and supports rendering the flat summary rows as
   a table in the MCP client;
-- changes only App Service public access, or VM NIC NSG associations, in the worker;
+- changes only App Service public access, VM NIC NSG associations, or the dedicated Application
+  Gateway subnet NSG association in the worker;
 - re-reads the resource after the write and records `Isolated` only after ARM verifies the requested state;
 - retries only bounded transient failures and never automatic rollback; unknown outcomes become
   `ManualRequired`.
@@ -81,7 +118,7 @@ Use separate principals:
 | --- | --- |
 | Inventory Automation identity | Azure subscription Reader; PostgreSQL inventory write role. |
 | MCP App Service control identity | PostgreSQL inventory read and operation audit write; no organization isolation role assignment. |
-| Dedicated isolation worker identity | App Service read/write, VM read, NIC read/write, NSG read/write/join, and subnet join permissions inherited from the approved production management group or test subscription. |
+| Dedicated isolation worker identity | Resource-specific App Service, VM, or Application Gateway role inherited from the approved production management group or test subscription. The gateway role can read the gateway and conditionally write its dedicated subnet NSG association, but cannot write the gateway or delete NSGs. |
 | Calling user or application | Entra MCP scopes/roles and incident-change authorization. |
 | Separate database administrator | Creates the control principal, schema, and grants; is never the control identity. |
 
@@ -124,10 +161,11 @@ separate ownership.
 
 As the separate database administrator, follow the
 [PostgreSQL initialization guide](postgres-control-principal.md) to reach verified schema `008`.
-Its recommended catch-up script already includes the VM baseline from `007` and the WAF changes
-from `008`; do not apply the numbered migrations on top of it. The current worker references the
-WAF reconciliation column even with no WAF policies allowlisted. See the
-[WAF rollout SOP](waf-008-rollout-sop.zh-CN.md) for release order and verification.
+Its recommended catch-up script already includes the VM baseline from `007` and the Application
+Gateway type/reconciliation column from `008`; do not apply the numbered migrations on top of it.
+The current worker references that compatibility column even when gateway isolation is disabled.
+Before enabling the new gateway tool, drain or reconcile old WAF-semantic active operations as
+described in the [gateway NSG guide](application-gateway-v2-nsg-isolation.md#postgresql-008复用).
 
 The control principal can read `inventory.generations` and `inventory.mappings`. It can insert
 operation records and update only the documented status, queue, lease, and outcome columns in
@@ -158,6 +196,8 @@ Isolation__PostgresUsername=<control-postgres-principal-name>
 Isolation__ArmApiVersion=2024-04-01
 Isolation__ComputeArmApiVersion=2024-07-01
 Isolation__NetworkArmApiVersion=2024-05-01
+Isolation__GatewayEnabled=false
+Isolation__GatewayArmApiVersion=2024-05-01
 Isolation__ProtectedResourceIds__0=/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Automation/automationAccounts/<scanner>
 Isolation__ProtectedResourceIds__1=/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.DBforPostgreSQL/flexibleServers/<database-server>
 Isolation__ProtectedResourceIds__2=/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<control-app>
@@ -191,7 +231,7 @@ dotnet publish .\src\Azmcp.Server\Azmcp.Server.csproj `
 
 ### Preview
 
-Set `target` to an IP address, DNS hostname, or exact Web App, Function App, or Virtual Machine resource ID.
+Set `target` to an IP address, DNS hostname, or exact Web App, Function App, Virtual Machine, or Application Gateway resource ID.
 An IP or hostname must match fresh inventory. A resource ID is read directly from ARM, even when it
 is absent from inventory; the preview reports this and remains subject to protected-resource checks,
 the hosting identity's Azure RBAC, approval, and baseline verification.
@@ -237,6 +277,11 @@ never executed by the service.
 
 For deployable Web App and Function App targets, see the
 [isolation target deployment guide](isolation-target-deployment.md).
+
+Application Gateway preview uses `isolate_application_gateway`. It does not accept `hostname`,
+`port`, `path`, or `networkDirection` overrides because isolation affects the entire dedicated
+gateway subnet. Review the [gateway NSG and rollback guide](application-gateway-v2-nsg-isolation.md)
+before enabling it.
 
 ### Confirm and queue
 
@@ -360,7 +405,7 @@ The claim query serializes operations for the same `resource_id`, and a partial 
 prevents more than one active `Running` or `Verifying` lease for that resource. A crashed worker
 releases work automatically when its lease expires.
 
-For each claimed operation the worker reuses the App Service or VM ARM executor and PostgreSQL
+For each claimed operation the worker reuses the App Service, VM, or Application Gateway ARM executor and PostgreSQL
 repository used by preview/status:
 
 1. Read ARM and verify that the resource still matches the preview baseline.

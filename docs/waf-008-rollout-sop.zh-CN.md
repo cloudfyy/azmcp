@@ -1,5 +1,9 @@
 # WAF 域名隔离变更 SOP：数据库 008、部署、验收与回退
 
+> 历史文档：WAF hostname工具和执行器已经移除。新操作按
+> [Application Gateway专用子网 NSG隔离](application-gateway-v2-nsg-isolation.md)执行。
+> 本文仅用于识别旧终态记录、008来源和既有证据，不得作为当前功能部署SOP。
+
 适用范围：azmcp 新增 Application Gateway WAF v2 精确 Host 隔离。先在独立实验环境走完整流程；实验通过不代表生产授权、兼容任意网关拓扑或已启用生产。接口和拓扑细节见 [WAF 指南](application-gateway-waf-isolation.md)，控制面发布见 [部署指南](control-plane-deployment.md)。
 
 ## 0. 建立变更单和开关

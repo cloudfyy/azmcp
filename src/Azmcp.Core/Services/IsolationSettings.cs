@@ -24,20 +24,11 @@ public sealed record IsolationSettings(
     NotificationSettings? Notification = null,
     string ComputeArmApiVersion = "2024-07-01",
     string NetworkArmApiVersion = "2024-05-01",
-    string[]? GatewayWafPolicyIds = null,
-    string GatewayWafArmApiVersion = "2024-05-01")
+    bool GatewayEnabled = false,
+    string GatewayArmApiVersion = "2024-05-01")
 {
-    public bool GatewayWafEnabled => Enabled && GatewayWafPolicyIds is { Length: > 0 };
+    public bool GatewayIsolationEnabled => Enabled && GatewayEnabled;
 
-    public void EnsureGatewayWafPolicyAllowed(string policyId)
-    {
-        EnsureCanIsolate(policyId);
-        if (!GatewayWafEnabled || !GatewayWafPolicyIds!.Any(id =>
-                AzureResourceId.Normalize(id) == AzureResourceId.Normalize(policyId)))
-        {
-            throw new ToolInputException("The WAF policy is not enabled for hostname isolation.", 403);
-        }
-    }
     private static readonly Regex ApiVersionPattern =
         new(@"^\d{4}-\d{2}-\d{2}(-preview)?$", RegexOptions.CultureInvariant);
 
@@ -83,9 +74,8 @@ public sealed record IsolationSettings(
             NotificationSettings.Load(configuration),
             computeApiVersion,
             networkApiVersion,
-            configuration.GetSection("Isolation:GatewayWafPolicyIds").GetChildren()
-                .Select(child => child.Value ?? string.Empty).ToArray(),
-            configuration["Isolation:GatewayWafArmApiVersion"]?.Trim() ?? "2024-05-01");
+            ReadBoolean(configuration, "Isolation:GatewayEnabled", false),
+            configuration["Isolation:GatewayArmApiVersion"]?.Trim() ?? "2024-05-01");
         settings.Validate(configuration["AzureAuth:Strategy"]);
         return settings;
     }
@@ -142,12 +132,6 @@ public sealed record IsolationSettings(
             throw new ToolInputException("Isolation protected resource entries must be exact Azure resource IDs.");
         }
 
-        if (GatewayWafPolicyIds?.Any(id => !AzureResourceId.TryValidateGatewayWafPolicy(id)
-                || IsProtectedResource(id)) == true)
-        {
-            throw new ToolInputException("GatewayWafPolicyIds must contain exact, unprotected Application Gateway WAF Policy IDs.");
-        }
-
         if (!ProtectedResourceIds.Any(id =>
                 id.Contains("/providers/microsoft.automation/automationaccounts/", StringComparison.OrdinalIgnoreCase))
             || !ProtectedResourceIds.Any(id =>
@@ -161,7 +145,7 @@ public sealed record IsolationSettings(
         if (!ApiVersionPattern.IsMatch(ArmApiVersion)
             || !ApiVersionPattern.IsMatch(ComputeArmApiVersion)
             || !ApiVersionPattern.IsMatch(NetworkArmApiVersion)
-            || !ApiVersionPattern.IsMatch(GatewayWafArmApiVersion))
+            || !ApiVersionPattern.IsMatch(GatewayArmApiVersion))
         {
             throw new ToolInputException(
                 "Isolation ARM API version settings must be Azure ARM date versions.");

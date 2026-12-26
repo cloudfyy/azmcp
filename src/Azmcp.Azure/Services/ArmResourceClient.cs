@@ -19,7 +19,7 @@ public sealed class ArmResourceClient(
         CancellationToken cancellationToken) =>
         SendAsync(
             isPreview ? ArmHttpClients.PreviewName : ArmHttpClients.DefaultName,
-            HttpMethod.Get, resourceId, apiVersion, operation, null, null, cancellationToken);
+            HttpMethod.Get, resourceId, apiVersion, operation, null, null, null, cancellationToken);
 
     public Task<HttpResponseMessage> SendAsync(
         HttpMethod method,
@@ -30,7 +30,19 @@ public sealed class ArmResourceClient(
         EntityTagHeaderValue? ifMatch,
         CancellationToken cancellationToken) =>
         SendAsync(
-            ArmHttpClients.DefaultName, method, resourceId, apiVersion, operation, body, ifMatch, cancellationToken);
+            ArmHttpClients.DefaultName, method, resourceId, apiVersion, operation, body, ifMatch, null, cancellationToken);
+
+    public Task<HttpResponseMessage> SendAsync(
+        HttpMethod method,
+        string resourceId,
+        string apiVersion,
+        string operation,
+        string? body,
+        EntityTagHeaderValue? ifMatch,
+        EntityTagHeaderValue? ifNoneMatch,
+        CancellationToken cancellationToken) =>
+        SendAsync(
+            ArmHttpClients.DefaultName, method, resourceId, apiVersion, operation, body, ifMatch, ifNoneMatch, cancellationToken);
 
     private async Task<HttpResponseMessage> SendAsync(
         string clientName,
@@ -40,6 +52,7 @@ public sealed class ArmResourceClient(
         string operation,
         string? body,
         EntityTagHeaderValue? ifMatch,
+        EntityTagHeaderValue? ifNoneMatch,
         CancellationToken cancellationToken)
     {
         if (!AzureResourceId.TryValidateArmResource(resourceId))
@@ -59,6 +72,11 @@ public sealed class ArmResourceClient(
         if (ifMatch is not null)
         {
             request.Headers.IfMatch.Add(ifMatch);
+        }
+
+        if (ifNoneMatch is not null)
+        {
+            request.Headers.IfNoneMatch.Add(ifNoneMatch);
         }
 
         if (body is not null)

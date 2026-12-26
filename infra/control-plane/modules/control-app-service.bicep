@@ -15,6 +15,8 @@ param postgresDatabaseName string
 param postgresPrincipalName string
 param isolationEnabled bool
 param isolationWorkerEnabled bool
+param isolationGatewayEnabled bool
+param isolationGatewayArmApiVersion string
 param protectedResourceIds array
 param notificationEnabled bool
 param notificationSenderUserId string
@@ -75,6 +77,8 @@ var baseAppSettings = {
   Isolation__PostgresDatabase: postgresDatabaseName
   Isolation__PostgresUsername: resolvedPostgresPrincipalName
   Isolation__ArmApiVersion: '2024-04-01'
+  Isolation__GatewayEnabled: string(isolationGatewayEnabled)
+  Isolation__GatewayArmApiVersion: isolationGatewayArmApiVersion
   Isolation__MaxInventoryAgeMinutes: '60'
   Isolation__PreviewLifetimeMinutes: '10'
   Isolation__LogToPostgres: 'true'

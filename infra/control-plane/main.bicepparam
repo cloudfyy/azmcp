@@ -29,6 +29,8 @@ param postgresDatabaseName = 'inventory'
 param postgresPrincipalName = '' // PostgreSQL Entra role/principal name for the MCP Web App; blank uses the final Web App name.
 param isolationEnabled = true
 param isolationWorkerEnabled = true
+param isolationGatewayEnabled = false
+param isolationGatewayArmApiVersion = '2024-05-01'
 param additionalProtectedResourceIds = []
 
 param notificationEnabled = false

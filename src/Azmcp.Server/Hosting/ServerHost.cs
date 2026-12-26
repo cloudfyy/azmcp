@@ -169,7 +169,7 @@ public static class ServerHost
         services.AddSingleton<IsolationNotificationFactory>();
         services.AddSingleton<IAppServiceIsolationExecutor, AppServiceIsolationExecutor>();
         services.AddSingleton<IVirtualMachineIsolationExecutor, VirtualMachineIsolationExecutor>();
-        services.AddSingleton<IGatewayWafIsolationExecutor, GatewayWafIsolationExecutor>();
+        services.AddSingleton<IGatewaySubnetIsolationExecutor, GatewaySubnetIsolationExecutor>();
         services.AddSingleton<IIsolationOperationProcessor, IsolationOperationProcessor>();
         if (isolationSettings.Enabled && isolationSettings.WorkerEnabled && !options.ReadOnly)
         {

@@ -162,6 +162,32 @@ public sealed class ArmResourceClientTests
         Assert.Equal(2, requests);
     }
 
+    [Fact]
+    public async Task ConditionalCreateSendsIfNoneMatchWildcard()
+    {
+        using var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            Assert.Empty(request.Headers.IfMatch);
+            Assert.Single(request.Headers.IfNoneMatch);
+            Assert.Equal(EntityTagHeaderValue.Any, request.Headers.IfNoneMatch.Single());
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created));
+        });
+        using var httpClient = new HttpClient(handler);
+        var client = CreateClient(httpClient);
+
+        using var response = await client.SendAsync(
+            HttpMethod.Put,
+            ResourceId,
+            "2024-04-01",
+            "create resource",
+            "{}",
+            null,
+            EntityTagHeaderValue.Any,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
     [Theory]
     [InlineData("GET", false, HttpStatusCode.ServiceUnavailable)]
     [InlineData("PATCH", false, HttpStatusCode.ServiceUnavailable)]

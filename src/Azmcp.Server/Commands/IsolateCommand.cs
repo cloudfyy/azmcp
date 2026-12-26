@@ -23,7 +23,7 @@ public sealed class IsolateCommand(
 {
     public const string AppServiceToolName = "isolate_web_or_function_app";
     public const string VirtualMachineToolName = "isolate_virtual_machine";
-    public const string GatewayWafToolName = "isolate_application_gateway_hostname";
+    public const string GatewayToolName = "isolate_application_gateway";
     public const string LegacyAppServiceToolName = "isolate";
 
     public ValueTask<CallToolResult> CallToolAsync(
@@ -60,9 +60,9 @@ public sealed class IsolateCommand(
 
             var arguments = IsolateOptions.Parse(request!.Arguments);
             if (targetResourceType == IsolationTargetType.ApplicationGateway
-                && !settings.GatewayWafEnabled && arguments.Action is "preview" or "confirm")
+                && !settings.GatewayIsolationEnabled && arguments.Action is "preview" or "confirm")
             {
-                throw new ToolInputException("Application Gateway hostname isolation is not enabled.", 503);
+                throw new ToolInputException("Application Gateway isolation is not enabled.", 503);
             }
 
             var actorId = callerContext.GetRequiredCallerId();
@@ -334,14 +334,14 @@ public sealed class IsolateCommand(
     public static Tool CreateToolDefinition(string targetResourceType)
     {
         var toolName = GetToolName(targetResourceType);
-        var isWaf = targetResourceType == IsolationTargetType.ApplicationGateway;
+        var isGateway = targetResourceType == IsolationTargetType.ApplicationGateway;
         var (targetDescription, methodDescription, unsupportedDescription) = targetResourceType switch
         {
             IsolationTargetType.VirtualMachine => ("Virtual Machine",
                 "attaching direction-specific deny-all NSGs to every NIC (inbound by default; outbound or both when explicitly requested)", ""),
-            IsolationTargetType.ApplicationGateway => ("Application Gateway WAF v2 hostname",
-                "adding an exact HTTP Host block to an approved, exclusive WAF policy without stopping the gateway",
-                "IP and gateway ID only locate the gateway; supply the exact hostname separately. No source-IP block, path-only block, or whole-gateway isolation. "),
+            IsolationTargetType.ApplicationGateway => ("Application Gateway",
+                "attaching an operation-specific inbound deny-all NSG to the gateway's verified dedicated subnet without changing the gateway or its backends",
+                "The entire gateway is isolated regardless of WAF configuration. Existing stateful connections may continue until they close. "),
             _ => ("Web App or Function App", "setting publicNetworkAccess to Disabled", "ASE-hosted apps are not supported. ")
         };
         var tool = new Tool
@@ -512,14 +512,14 @@ public sealed class IsolateCommand(
                 AzmcpJsonContext.Default.IsolateResult.GetJsonSchemaAsNode(),
                 AzmcpJsonContext.Default.JsonNode)
         };
-            if (isWaf)
+            if (isGateway)
             {
                 var schema = System.Text.Json.Nodes.JsonNode.Parse(tool.InputSchema.GetRawText())!;
                 var properties = schema["oneOf"]![0]!["properties"]!.AsObject();
+                properties.Remove("hostname");
                 properties.Remove("port");
                 properties.Remove("path");
                 properties.Remove("networkDirection");
-                properties["hostname"]!["description"] = "Exact lowercase DNS name to block; required for IP or gateway ID targets. Must equal target if target is a hostname.";
                 tool.InputSchema = JsonSerializer.SerializeToElement(schema, AzmcpJsonContext.Default.JsonNode);
             }
 
@@ -531,7 +531,7 @@ public sealed class IsolateCommand(
         {
             IsolationTargetType.AppService => AppServiceToolName,
             IsolationTargetType.VirtualMachine => VirtualMachineToolName,
-            IsolationTargetType.ApplicationGateway => GatewayWafToolName,
+            IsolationTargetType.ApplicationGateway => GatewayToolName,
             _ => throw new ArgumentOutOfRangeException(nameof(targetResourceType))
         };
 
@@ -541,7 +541,7 @@ public sealed class IsolateCommand(
         {
             AppServiceToolName => IsolationTargetType.AppService,
             VirtualMachineToolName => IsolationTargetType.VirtualMachine,
-            GatewayWafToolName => IsolationTargetType.ApplicationGateway,
+            GatewayToolName => IsolationTargetType.ApplicationGateway,
             LegacyAppServiceToolName => IsolationTargetType.AppService,
             _ => string.Empty
         };

@@ -32,7 +32,8 @@ public sealed class IsolationNotificationFactory(IsolationSettings settings)
             : $"{notification.SubjectPrefix} {status}: {subjectTicket}";
         var requestedAction = targetResourceType switch
         {
-            IsolationTargetType.ApplicationGateway => $"Block HTTP(S) requests matching the exact hostname {hostname} through this gateway's WAF policy.",
+            IsolationTargetType.ApplicationGateway =>
+                "Attach an operation-specific inbound deny-all NSG to the Application Gateway's dedicated subnet.",
             IsolationTargetType.VirtualMachine or null when publicNetworkAccessBefore == "NotApplicable" =>
                 $"Attach deny-all {VirtualMachineIsolationDirection.Describe(networkDirection ?? VirtualMachineIsolationDirection.Both)} NSGs to every Virtual Machine NIC.",
             _ => $"Change {resourceId} from publicNetworkAccess={publicNetworkAccessBefore} to Disabled."

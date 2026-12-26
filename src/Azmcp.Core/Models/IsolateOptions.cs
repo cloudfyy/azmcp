@@ -236,7 +236,7 @@ public sealed record IsolateOptions(
             || target.Any(char.IsControl))
         {
             throw new ToolInputException(
-                "target must be a trimmed IP address, domain, Web App, Function App, or Virtual Machine resource ID.");
+                "target must be a trimmed IP address, domain, or supported Azure resource ID.");
         }
 
         if (!AzureResourceId.TryValidateIsolationTarget(target)
@@ -244,7 +244,7 @@ public sealed record IsolateOptions(
                 || (!System.Net.IPAddress.TryParse(target, out _)
                     && (target != NormalizeHostname(target) || Uri.CheckHostName(target) != UriHostNameType.Dns))))
         {
-            throw new ToolInputException("target is not a valid DNS hostname, IP address, or Web App resource ID.");
+            throw new ToolInputException("target is not a valid DNS hostname, IP address, or supported Azure resource ID.");
         }
     }
 
@@ -273,7 +273,7 @@ public sealed record IsolateOptions(
             && (resourceId.Length > 2048 || !AzureResourceId.TryValidateIsolationTarget(resourceId)))
         {
             throw new ToolInputException(
-                "selectedResourceId must be an Azure Web App, Function App, or Virtual Machine resource ID.");
+                "selectedResourceId must be a resource ID supported by the selected isolation tool.");
         }
     }
 

@@ -13,7 +13,7 @@ public sealed class IsolationService(
     IAppServiceIsolationExecutor executor,
     IVirtualMachineIsolationExecutor virtualMachineExecutor,
     ILogger<IsolationService> logger,
-    IGatewayWafIsolationExecutor? gatewayWaf = null) : IIsolationService
+    IGatewaySubnetIsolationExecutor? gatewaySubnet = null) : IIsolationService
 {
     private const string Field = "properties.publicNetworkAccess";
     private const string ProposedValue = "Disabled";
@@ -41,15 +41,16 @@ public sealed class IsolationService(
         CancellationToken cancellationToken)
     {
         EnsureEnabled();
-        if (requiredTargetResourceType == IsolationTargetType.ApplicationGateway && !settings.GatewayWafEnabled)
+        if (requiredTargetResourceType == IsolationTargetType.ApplicationGateway && !settings.GatewayIsolationEnabled)
         {
-            throw new ToolInputException("Application Gateway hostname isolation is not enabled.", 503);
+            throw new ToolInputException("Application Gateway isolation is not enabled.", 503);
         }
 
         if (requiredTargetResourceType == IsolationTargetType.ApplicationGateway
-            && (options.Port is not null || options.Path is not null || options.NetworkDirection is not null))
+            && (options.Hostname is not null || options.Port is not null
+                || options.Path is not null || options.NetworkDirection is not null))
         {
-            throw new ToolInputException("Application Gateway isolation applies to an exact hostname; port, path and networkDirection are not supported.");
+            throw new ToolInputException("Application Gateway isolation applies to the whole dedicated gateway subnet; hostname, port, path and networkDirection are not supported.");
         }
 
         Guid? inventoryGenerationId = null;
@@ -142,12 +143,12 @@ public sealed class IsolationService(
 
         if (AzureResourceId.TryValidateApplicationGateway(selected.ResourceId))
         {
-            if (requiredTargetResourceType != IsolationTargetType.ApplicationGateway || gatewayWaf is null)
+            if (requiredTargetResourceType != IsolationTargetType.ApplicationGateway || gatewaySubnet is null)
             {
-                throw new ToolInputException("Use the Application Gateway hostname isolation tool.");
+                throw new ToolInputException("Use the Application Gateway isolation tool.");
             }
 
-            return await PreviewGatewayWafAsync(options, actorId, inventoryGenerationId, candidates,
+            return await PreviewGatewaySubnetAsync(options, actorId, inventoryGenerationId, candidates,
                 selected.ResourceId, cancellationToken);
         }
 
@@ -276,51 +277,76 @@ public sealed class IsolationService(
             rollbackSteps);
     }
 
-    private async Task<IsolateResult> PreviewGatewayWafAsync(
+    private async Task<IsolateResult> PreviewGatewaySubnetAsync(
         IsolateOptions options, string actorId, Guid? inventoryGenerationId,
         IsolationCandidate[] candidates, string gatewayId, CancellationToken cancellationToken)
     {
-        var targetIsHostname = !AzureResourceId.TryValidateApplicationGateway(options.Target!)
-            && !System.Net.IPAddress.TryParse(options.Target, out _);
-        var hostname = targetIsHostname ? options.Target : options.Hostname;
-        if (!GatewayWafBaseline.IsExactHostname(hostname)
-            || (targetIsHostname && options.Hostname is not null && options.Hostname != hostname))
+        var now = DateTimeOffset.UtcNow;
+        var operationId = Guid.NewGuid();
+        var baseline = await gatewaySubnet!.ReadPreviewAsync(
+            gatewayId,
+            operationId,
+            true,
+            cancellationToken);
+        if (baseline.GatewayId != gatewayId)
         {
-            throw new ToolInputException("Provide the exact lowercase DNS hostname to block. For an IP or gateway ID, hostname is required and cannot be inferred.");
+            throw new InvalidOperationException("The Application Gateway subnet baseline does not match the requested gateway.");
         }
 
-        var baseline = await gatewayWaf!.ReadAsync(gatewayId, hostname!, true, cancellationToken);
-        if (baseline.GatewayId != gatewayId || baseline.Hostname != hostname)
-        {
-            throw new InvalidOperationException("The WAF baseline does not match the requested gateway and hostname.");
-        }
-
-        string[] gaps = ["Only new HTTP(S) requests matching this Host through the verified gateway are in scope. Verify the blocked response and unaffected applications independently."];
-        if (baseline.IsBlocked)
+        string[] gaps =
+        [
+            "The operation blocks new inbound connections to the whole Application Gateway. Existing stateful connections may continue until they close.",
+            "The service never restores the original subnet NSG automatically."
+        ];
+        if (baseline.IsIsolated)
         {
             return new("preview", "already-isolated", null, options.Target, candidates, gaps, null,
-                "ARM already reports the exact enabled hostname block.", []);
+                "ARM already reports an azmcp isolation NSG on the dedicated Application Gateway subnet.", []);
         }
 
-        var now = DateTimeOffset.UtcNow;
         var expiresAt = now.Add(settings.PreviewLifetime);
-        var operationId = Guid.NewGuid();
-        var state = JsonSerializer.Serialize(baseline, AzmcpJsonContext.Default.GatewayWafBaseline);
+        var state = JsonSerializer.Serialize(
+            baseline,
+            AzmcpJsonContext.Default.GatewaySubnetIsolationBaseline);
         var hash = HashPlan(state);
-        var digest = HashPlan(operationId, inventoryGenerationId, actorId, options.Target, hostname,
-            options.Ticket, gatewayId, baseline.Field, hash, baseline.ProposedValue, expiresAt);
+        var digest = HashPlan(
+            operationId,
+            inventoryGenerationId,
+            actorId,
+            options.Target,
+            options.Hostname,
+            options.Ticket,
+            gatewayId,
+            baseline.Field,
+            hash,
+            baseline.ProposedValue,
+            expiresAt);
         string[] rollback =
         [
-            "Under separate approval, read the current WAF policy and verify this rule still matches the approved hostname block; do not restore a stale policy snapshot.",
-            $"Remove only custom rule '{baseline.RuleName}' from '{baseline.PolicyId}' using the current policy version and preserve all other rules and settings.",
-            $"Verify the rule is absent, '{hostname}' again serves the expected response, and other applications remain healthy."
+            "Run only after separate approval; this service never executes the restore commands.",
+            baseline.ExistingNetworkSecurityGroupId is null
+                ? $"az network vnet subnet update --ids '{baseline.SubnetId}' --remove networkSecurityGroup"
+                : $"az network vnet subnet update --ids '{baseline.SubnetId}' --network-security-group '{baseline.ExistingNetworkSecurityGroupId}'",
+            $"az network vnet subnet show --ids '{baseline.SubnetId}' --query networkSecurityGroup.id --output tsv",
+            $"After the original association is verified and the isolation NSG is unattached, delete '{baseline.IsolationNetworkSecurityGroupId}' under separate approval.",
+            "Verify the Application Gateway accepts new connections again; do not rerun confirm."
         ];
-        var plan = new IsolationPreviewPlan(operationId, inventoryGenerationId, options.Target!, options.Ticket!,
-            gatewayId, baseline.Field, "No hostname isolation rule", baseline.ProposedValue,
-            hash, digest, expiresAt, rollback);
+        var plan = new IsolationPreviewPlan(
+            operationId,
+            inventoryGenerationId,
+            options.Target!,
+            options.Ticket!,
+            gatewayId,
+            baseline.Field,
+            baseline.CurrentValue,
+            baseline.ProposedValue,
+            hash,
+            digest,
+            expiresAt,
+            rollback);
         await repository.CreatePreviewAsync(new IsolationOperation(operationId, inventoryGenerationId,
-            actorId, options.Target!, hostname, null, null, options.Ticket!, gatewayId,
-            "WafRuleAbsent", "NotApplicable", baseline.PolicyETag, hash, digest,
+            actorId, options.Target!, options.Hostname, null, null, options.Ticket!, gatewayId,
+            baseline.ExistingNetworkSecurityGroupId ?? "None", "Running", baseline.SubnetETag, hash, digest,
             IsolationOperationStatus.PendingApproval, now, expiresAt, null, null, rollback,
             TargetResourceType: IsolationTargetType.ApplicationGateway, BaselineStateJson: state), cancellationToken);
         return new("preview", "ready-for-confirmation", operationId, options.Target, candidates, gaps, plan,
@@ -480,7 +506,13 @@ public sealed class IsolationService(
             settings.EnsureCanIsolate(operation.ResourceId);
             if (operation.TargetResourceType == IsolationTargetType.ApplicationGateway)
             {
-                settings.EnsureGatewayWafPolicyAllowed(ReadGatewayBaseline(operation).PolicyId);
+                var baseline = ReadGatewayBaseline(operation);
+                settings.EnsureCanIsolate(baseline.SubnetId);
+                settings.EnsureCanIsolate(baseline.IsolationNetworkSecurityGroupId);
+                if (baseline.ExistingNetworkSecurityGroupId is { } originalNsg)
+                {
+                    settings.EnsureCanIsolate(originalNsg);
+                }
             }
         }
 
@@ -709,7 +741,7 @@ public sealed class IsolationService(
         {
             var baseline = ReadGatewayBaseline(operation);
             field = baseline.Field;
-            currentValue = "No hostname isolation rule";
+            currentValue = baseline.CurrentValue;
             proposedValue = baseline.ProposedValue;
         }
 
@@ -741,19 +773,28 @@ public sealed class IsolationService(
     private IsolateResult OperationResult(IsolationOperation operation, string action) =>
         OperationResult(operation, action, DateTimeOffset.UtcNow);
 
-    internal static GatewayWafBaseline ReadGatewayBaseline(IsolationOperation operation)
+    internal static GatewaySubnetIsolationBaseline ReadGatewayBaseline(IsolationOperation operation)
     {
         var state = operation.BaselineStateJson;
-        if (state is null || JsonSerializer.Deserialize(state, AzmcpJsonContext.Default.GatewayWafBaseline) is not { } baseline
+        if (state is null || JsonSerializer.Deserialize(
+                state,
+                AzmcpJsonContext.Default.GatewaySubnetIsolationBaseline) is not { } baseline
             || !AzureResourceId.TryValidateApplicationGateway(baseline.GatewayId)
-            || !AzureResourceId.TryValidateGatewayWafPolicy(baseline.PolicyId)
+            || !AzureResourceId.TryValidateVirtualNetworkSubnet(baseline.SubnetId)
+            || !AzureResourceId.TryValidateNetworkSecurityGroup(baseline.IsolationNetworkSecurityGroupId)
+            || (baseline.ExistingNetworkSecurityGroupId is not null
+                && !AzureResourceId.TryValidateNetworkSecurityGroup(baseline.ExistingNetworkSecurityGroupId))
             || baseline.GatewayId != AzureResourceId.Normalize(operation.ResourceId)
-            || baseline.Hostname != operation.Hostname || !GatewayWafBaseline.IsExactHostname(baseline.Hostname)
-            || baseline.PolicyContentHash is not { Length: 64 } || !baseline.PolicyContentHash.All(char.IsAsciiHexDigit)
-            || baseline.IsBlocked
-            || HashPlan(JsonSerializer.Serialize(baseline, AzmcpJsonContext.Default.GatewayWafBaseline)) != operation.BaselineHash)
+            || baseline.SubnetContentHash is not { Length: 64 }
+            || !baseline.SubnetContentHash.All(char.IsAsciiHexDigit)
+            || baseline.IsolationNetworkSecurityGroupHash is not { Length: 64 }
+            || !baseline.IsolationNetworkSecurityGroupHash.All(char.IsAsciiHexDigit)
+            || baseline.IsIsolated
+            || HashPlan(JsonSerializer.Serialize(
+                baseline,
+                AzmcpJsonContext.Default.GatewaySubnetIsolationBaseline)) != operation.BaselineHash)
         {
-            throw new InvalidOperationException("The persisted WAF isolation baseline is invalid.");
+            throw new InvalidOperationException("The persisted Application Gateway subnet isolation baseline is invalid.");
         }
 
         return baseline;

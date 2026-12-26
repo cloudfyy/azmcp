@@ -34,12 +34,13 @@ public sealed partial class HttpProtocolTests()
     private static readonly SymmetricSecurityKey SigningKey =
         new(Encoding.UTF8.GetBytes("only-for-local-tests-not-a-production-signing-key"));
     private static string Issuer => $"https://login.microsoftonline.com/{AuthenticationTests.Tenant}/v2.0";
-    private const string WafNetwork =
+    private const string GatewayNetwork =
         "/subscriptions/11111111-1111-1111-1111-111111111111/resourcegroups/rg/providers/microsoft.network/";
-    private const string WafGatewayId = WafNetwork + "applicationgateways/gateway";
-    private const string WafPolicyId = WafNetwork + "applicationgatewaywebapplicationfirewallpolicies/policy";
-    private const string WafHostname = "site.example.test";
-    private const string WafIp = "203.0.113.10";
+    private const string GatewayId = GatewayNetwork + "applicationgateways/gateway";
+    private const string GatewaySubnetId = GatewayNetwork + "virtualnetworks/vnet/subnets/gateway";
+    private const string GatewayOriginalNsgId = GatewayNetwork + "networksecuritygroups/original";
+    private const string GatewayHostname = "site.example.test";
+    private const string GatewayIp = "203.0.113.10";
 
     [Fact]
     public void AppServiceAssignedUrlIsPreservedWithoutExplicitOverride()
@@ -658,32 +659,32 @@ public sealed partial class HttpProtocolTests()
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]
     [InlineData(true, true, true)]
-    public async Task GatewayWafDiscoveryAndCallsRespectPolicyAndPermission(
+    public async Task GatewayDiscoveryAndCallsRespectConfigurationAndPermission(
         bool configured, bool authorized, bool exposed)
     {
         var service = Substitute.For<IIsolationService>();
         await using var app = await StartAsync(isolationEnabled: true, isolationService: service,
-            gatewayWafPolicyId: configured ? WafPolicyId : null);
+            gatewayEnabled: configured);
         using var client = app.GetTestClient();
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: authorized);
         var tools = await mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         if (exposed)
         {
-            var tool = Assert.Single(tools, item => item.Name == "isolate_application_gateway_hostname");
+            var tool = Assert.Single(tools, item => item.Name == "isolate_application_gateway");
             var actions = tool.ProtocolTool.InputSchema.GetProperty("oneOf").EnumerateArray()
                 .ToDictionary(item => item.GetProperty("properties").GetProperty("action").GetProperty("const").GetString()!);
             Assert.Equal(["cancel", "confirm", "preview", "query", "status"], actions.Keys.Order());
             var properties = actions["preview"].GetProperty("properties");
-            Assert.Equal("string", properties.GetProperty("hostname").GetProperty("type").GetString());
+            Assert.False(properties.TryGetProperty("hostname", out _));
             Assert.False(properties.TryGetProperty("port", out _));
             Assert.False(properties.TryGetProperty("path", out _));
             Assert.False(properties.TryGetProperty("networkDirection", out _));
             return;
         }
 
-        Assert.DoesNotContain(tools, item => item.Name == IsolateCommand.GatewayWafToolName);
-        var denied = await CallWafAsync(mcp, WafPreviewArguments(WafGatewayId, WafHostname));
+        Assert.DoesNotContain(tools, item => item.Name == IsolateCommand.GatewayToolName);
+        var denied = await CallGatewayAsync(mcp, GatewayPreviewArguments(GatewayId));
         AssertToolError(denied, configured ? 403 : 503);
         Assert.Empty(service.ReceivedCalls());
     }
@@ -691,14 +692,26 @@ public sealed partial class HttpProtocolTests()
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GatewayWafExactIdPreviewConfirmWorkerReadbackAndQueryStayScoped(bool policyChanged)
+    public async Task GatewayExactIdPreviewConfirmWorkerReadbackAndQueryStayScoped(bool verificationFails)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        var (repository, waf) = GatewayWafDependencies();
-        var baseline = new GatewayWafBaseline(
-            WafGatewayId, WafHostname, WafPolicyId, "\"gateway\"", "\"policy\"", "IsolateSite", 1, false, new string('a', 64));
+        var (repository, gateway) = GatewayDependencies();
+        GatewaySubnetIsolationBaseline Baseline(Guid operationId) => new(
+            operationId,
+            GatewayId,
+            GatewaySubnetId,
+            "chinanorth3",
+            "\"gateway\"",
+            "\"subnet\"",
+            GatewayOriginalNsgId,
+            "\"original\"",
+            GatewayNetwork + $"networksecuritygroups/azmcp-agwiso-{operationId:N}",
+            [],
+            new string('a', 64),
+            new string('b', 64),
+            false);
         IsolationOperation? operation = null;
-        const string leaseOwner = "waf-test-worker";
+        const string leaseOwner = "gateway-test-worker";
         repository.When(x => x.CreatePreviewAsync(Arg.Any<IsolationOperation>(), Arg.Any<CancellationToken>()))
             .Do(call => operation = call.Arg<IsolationOperation>());
         repository.GetOperationAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
@@ -733,7 +746,7 @@ public sealed partial class HttpProtocolTests()
                 };
                 return true;
             });
-        repository.QueryOperationsAsync(Arg.Any<string>(), Arg.Is(WafGatewayId),
+        repository.QueryOperationsAsync(Arg.Any<string>(), Arg.Is(GatewayId),
             Arg.Is<string?>(status => status == null), 20, Arg.Any<CancellationToken>(),
             Arg.Is(IsolationTargetType.ApplicationGateway))
             .Returns(call => call.ArgAt<string>(0) == operation?.ActorId
@@ -741,40 +754,41 @@ public sealed partial class HttpProtocolTests()
                 : Array.Empty<IsolationOperation>());
 
         var applied = false;
-        waf.ReadAsync(WafGatewayId, WafHostname, true, Arg.Any<CancellationToken>()).Returns(baseline);
-        waf.ReadAsync(WafGatewayId, WafHostname, false, Arg.Any<CancellationToken>())
-            .Returns(_ => applied ? baseline with { IsBlocked = true, PolicyETag = "\"updated\"",
-                PolicyContentHash = policyChanged ? new string('b', 64) : baseline.PolicyContentHash } : baseline);
-        waf.When(x => x.ApplyAsync(baseline, Arg.Any<CancellationToken>())).Do(call =>
+        gateway.ReadPreviewAsync(GatewayId, Arg.Any<Guid>(), true, Arg.Any<CancellationToken>())
+            .Returns(call => Baseline(call.ArgAt<Guid>(1)));
+        gateway.IsIsolatedAsync(Arg.Any<GatewaySubnetIsolationBaseline>(), Arg.Any<CancellationToken>())
+            .Returns(_ => applied && !verificationFails);
+        gateway.When(x => x.ApplyAsync(Arg.Any<GatewaySubnetIsolationBaseline>(), Arg.Any<CancellationToken>())).Do(call =>
         {
             Assert.Equal(IsolationOperationStatus.Verifying, operation!.Status);
             Assert.True(call.Arg<CancellationToken>().CanBeCanceled);
             applied = true;
         });
 
-        await using var app = await StartAsync(isolationEnabled: true, gatewayWafPolicyId: WafPolicyId,
-            isolationRepository: repository, gatewayWafExecutor: waf);
+        await using var app = await StartAsync(isolationEnabled: true, gatewayEnabled: true,
+            isolationRepository: repository, gatewayExecutor: gateway);
         using var client = app.GetTestClient();
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
-        var preview = ToolContent(await CallWafAsync(mcp, WafPreviewArguments(WafGatewayId, WafHostname)));
+        var preview = ToolContent(await CallGatewayAsync(mcp, GatewayPreviewArguments(GatewayId)));
         Assert.Equal("ready-for-confirmation", preview.GetProperty("status").GetString());
         var operationId = preview.GetProperty("operationId").GetGuid();
         var plan = preview.GetProperty("plan");
-        Assert.Equal(WafGatewayId, plan.GetProperty("resourceId").GetString());
-        Assert.Equal(baseline.Field, plan.GetProperty("field").GetString());
-        Assert.Equal(baseline.ProposedValue, plan.GetProperty("proposedValue").GetString());
+        Assert.Equal(GatewayId, plan.GetProperty("resourceId").GetString());
         var digest = plan.GetProperty("planDigest").GetString()!;
         Assert.Matches("^[a-f0-9]{64}$", digest);
         var pending = Assert.IsType<IsolationOperation>(operation);
         Assert.Null(pending.InventoryGenerationId);
         Assert.Equal(IsolationTargetType.ApplicationGateway, pending.TargetResourceType);
-        Assert.Equal(WafHostname, pending.Hostname);
-        Assert.Equal(baseline, JsonSerializer.Deserialize(pending.BaselineStateJson!, AzmcpJsonContext.Default.GatewayWafBaseline));
+        Assert.Null(pending.Hostname);
+        var persisted = JsonSerializer.Deserialize(
+            pending.BaselineStateJson!, AzmcpJsonContext.Default.GatewaySubnetIsolationBaseline);
+        Assert.Equal(operationId, persisted!.OperationId);
+        Assert.Equal(GatewaySubnetId, persisted.SubnetId);
         await repository.DidNotReceiveWithAnyArgs().GetLatestLookupAsync(default!, cancellationToken);
 
         var confirm = ConfirmArguments(operationId, digest);
-        Assert.Equal("ApprovalRequired", ToolContent(await CallWafAsync(mcp, confirm)).GetProperty("status").GetString());
+        Assert.Equal("ApprovalRequired", ToolContent(await CallGatewayAsync(mcp, confirm)).GetProperty("status").GetString());
         confirm["confirmation"] = $"APPROVE {operationId:D} {digest}";
         var wrongTool = await mcp.CallToolAsync(IsolateCommand.VirtualMachineToolName, confirm,
             cancellationToken: cancellationToken);
@@ -783,9 +797,9 @@ public sealed partial class HttpProtocolTests()
         Assert.Equal(IsolationOperationStatus.PendingApproval, operation!.Status);
 
         Assert.Equal(IsolationOperationStatus.Queued,
-            ToolContent(await CallWafAsync(mcp, confirm)).GetProperty("status").GetString());
+            ToolContent(await CallGatewayAsync(mcp, confirm)).GetProperty("status").GetString());
         await repository.Received(1).QueueAsync(operationId, Arg.Any<CancellationToken>());
-        Assert.Single(waf.ReceivedCalls()); // Only the preview read; approval must not execute the write.
+        Assert.Single(gateway.ReceivedCalls()); // Only the preview read; approval must not execute the write.
 
         // Run the real worker processor once, with an in-memory equivalent of the repository claim.
         var claimed = operation! with
@@ -795,107 +809,101 @@ public sealed partial class HttpProtocolTests()
         };
         operation = claimed;
         await app.Services.GetRequiredService<IIsolationOperationProcessor>().ProcessAsync(claimed, cancellationToken);
-        var callNames = waf.ReceivedCalls().Select(call => call.GetMethodInfo().Name).ToArray();
-        Assert.Equal(new[] { "ReadAsync", "ReadAsync", "ApplyAsync", "ReadAsync" }, callNames);
-        await waf.Received(1).ReadAsync(WafGatewayId, WafHostname, true, Arg.Any<CancellationToken>());
-        await waf.Received(2).ReadAsync(WafGatewayId, WafHostname, false, Arg.Any<CancellationToken>());
-        await waf.Received(1).ApplyAsync(baseline, Arg.Any<CancellationToken>());
+        var callNames = gateway.ReceivedCalls().Select(call => call.GetMethodInfo().Name).ToArray();
+        Assert.Contains("ReadPreviewAsync", callNames);
+        Assert.Contains("ApplyAsync", callNames);
+        await gateway.Received(1).ReadPreviewAsync(GatewayId, operationId, true, Arg.Any<CancellationToken>());
+        await gateway.Received(1).ApplyAsync(
+            Arg.Is<GatewaySubnetIsolationBaseline>(value => value.OperationId == operationId),
+            Arg.Any<CancellationToken>());
 
-        var status = ToolContent(await CallWafAsync(mcp, new() { ["action"] = "status", ["operationId"] = operationId }));
-        var expectedStatus = policyChanged ? IsolationOperationStatus.ManualRequired : IsolationOperationStatus.Isolated;
+        var status = ToolContent(await CallGatewayAsync(mcp, new() { ["action"] = "status", ["operationId"] = operationId }));
+        var expectedStatus = verificationFails ? IsolationOperationStatus.ManualRequired : IsolationOperationStatus.Isolated;
         Assert.Equal(expectedStatus, status.GetProperty("status").GetString());
-        Assert.Contains(policyChanged ? "could not be verified" : "ARM verified the exact enabled WAF hostname block",
+        Assert.Contains(verificationFails ? "could not be verified" : "ARM verified the operation-specific inbound deny-all NSG",
             status.GetProperty("outcome").GetString());
         Assert.Equal(1, status.GetProperty("attemptCount").GetInt32());
-        var query = ToolContent(await CallWafAsync(mcp, new() { ["action"] = "query", ["target"] = WafGatewayId }));
+        var query = ToolContent(await CallGatewayAsync(mcp, new() { ["action"] = "query", ["target"] = GatewayId }));
         var row = Assert.Single(query.GetProperty("operations").EnumerateArray());
         Assert.Equal(operationId, row.GetProperty("operationId").GetGuid());
-        Assert.Equal(WafHostname, row.GetProperty("hostname").GetString());
-        Assert.Equal(WafGatewayId, row.GetProperty("resourceId").GetString());
+        Assert.False(row.TryGetProperty("hostname", out _));
+        Assert.Equal(GatewayId, row.GetProperty("resourceId").GetString());
         Assert.Equal(expectedStatus, row.GetProperty("status").GetString());
     }
 
     [Theory]
-    [InlineData(WafHostname, null)]
-    [InlineData(WafIp, WafHostname)]
-    public async Task GatewayWafPreviewUsesOnlyGatewayInventoryCandidates(string target, string? hostname)
+    [InlineData(GatewayHostname)]
+    [InlineData(GatewayIp)]
+    public async Task GatewayPreviewUsesOnlyGatewayInventoryCandidates(string target)
     {
-        var (repository, waf) = GatewayWafDependencies();
-        var lookup = WafInventory(WafGatewayId + "-other");
+        var (repository, gateway) = GatewayDependencies();
+        var lookup = GatewayInventory(GatewayId + "-other");
         repository.GetLatestLookupAsync(target, Arg.Any<CancellationToken>()).Returns(lookup);
-        waf.ReadAsync(WafGatewayId, WafHostname, true, Arg.Any<CancellationToken>())
-            .Returns(new GatewayWafBaseline(WafGatewayId, WafHostname, WafPolicyId, "\"gateway\"", "\"policy\"", "IsolateSite", 1, false, new string('a', 64)));
-        await using var app = await StartAsync(isolationEnabled: true, gatewayWafPolicyId: WafPolicyId,
-            isolationRepository: repository, gatewayWafExecutor: waf);
+        gateway.ReadPreviewAsync(GatewayId, Arg.Any<Guid>(), true, Arg.Any<CancellationToken>())
+            .Returns(call => new GatewaySubnetIsolationBaseline(
+                call.ArgAt<Guid>(1), GatewayId, GatewaySubnetId, "chinanorth3", "\"gateway\"", "\"subnet\"",
+                null, null, GatewayNetwork + $"networksecuritygroups/azmcp-agwiso-{call.ArgAt<Guid>(1):N}",
+                [], new string('a', 64), new string('b', 64), false));
+        await using var app = await StartAsync(isolationEnabled: true, gatewayEnabled: true,
+            isolationRepository: repository, gatewayExecutor: gateway);
         using var client = app.GetTestClient();
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
-        var args = WafPreviewArguments(target, hostname);
-        var multiple = ToolContent(await CallWafAsync(mcp, args));
+        var args = GatewayPreviewArguments(target);
+        var multiple = ToolContent(await CallGatewayAsync(mcp, args));
         Assert.Equal("needs-selection", multiple.GetProperty("status").GetString());
-        Assert.Equal([WafGatewayId, WafGatewayId + "-other"], multiple.GetProperty("candidates").EnumerateArray()
+        Assert.Equal([GatewayId, GatewayId + "-other"], multiple.GetProperty("candidates").EnumerateArray()
             .Select(candidate => candidate.GetProperty("resourceId").GetString()));
-        Assert.Empty(waf.ReceivedCalls());
+        Assert.Empty(gateway.ReceivedCalls());
         await repository.DidNotReceiveWithAnyArgs().CreatePreviewAsync(default!, TestContext.Current.CancellationToken);
 
-        args["selectedResourceId"] = WafGatewayId;
-        var selected = ToolContent(await CallWafAsync(mcp, args));
+        args["selectedResourceId"] = GatewayId;
+        var selected = ToolContent(await CallGatewayAsync(mcp, args));
         Assert.Equal("ready-for-confirmation", selected.GetProperty("status").GetString());
         var plan = selected.GetProperty("plan");
         Assert.Equal(lookup.GenerationId, plan.GetProperty("inventoryGenerationId").GetGuid());
-        Assert.Equal(WafGatewayId, plan.GetProperty("resourceId").GetString());
-        await waf.Received(1).ReadAsync(WafGatewayId, WafHostname, true, Arg.Any<CancellationToken>());
-        Assert.Single(waf.ReceivedCalls());
+        Assert.Equal(GatewayId, plan.GetProperty("resourceId").GetString());
+        await gateway.Received(1).ReadPreviewAsync(GatewayId, Arg.Any<Guid>(), true, Arg.Any<CancellationToken>());
+        Assert.Single(gateway.ReceivedCalls());
     }
 
-    [Theory]
-    [InlineData(WafGatewayId, null)]
-    [InlineData(WafIp, null)]
-    [InlineData(WafHostname, "other.example.test")]
-    [InlineData("singlelabel", WafHostname)]
-    public async Task GatewayWafPreviewRejectsMissingOrConflictingExactHostname(string target, string? hostname)
+    [Fact]
+    public async Task GatewayPreviewRejectsHostnameOverride()
     {
-        var (repository, waf) = GatewayWafDependencies();
-        repository.GetLatestLookupAsync(target, Arg.Any<CancellationToken>()).Returns(WafInventory());
-        await using var app = await StartAsync(isolationEnabled: true, gatewayWafPolicyId: WafPolicyId,
-            isolationRepository: repository, gatewayWafExecutor: waf);
+        var (repository, gateway) = GatewayDependencies();
+        await using var app = await StartAsync(isolationEnabled: true, gatewayEnabled: true,
+            isolationRepository: repository, gatewayExecutor: gateway);
         using var client = app.GetTestClient();
         await using var mcp = await ConnectAsync(client, includeIsolationPermission: true);
 
-        var result = await CallWafAsync(mcp, WafPreviewArguments(target, hostname));
-        Assert.Contains("exact lowercase DNS hostname", AssertToolError(result, 400));
-        Assert.Empty(waf.ReceivedCalls());
+        var args = GatewayPreviewArguments(GatewayId);
+        args["hostname"] = GatewayHostname;
+        var result = await CallGatewayAsync(mcp, args);
+        Assert.Contains("hostname", AssertToolError(result, 400));
+        Assert.Empty(gateway.ReceivedCalls());
         await repository.DidNotReceiveWithAnyArgs().CreatePreviewAsync(default!, TestContext.Current.CancellationToken);
     }
 
-    private static (IIsolationRepository Repository, IGatewayWafIsolationExecutor Waf) GatewayWafDependencies() =>
-        (Substitute.For<IIsolationRepository>(), Substitute.For<IGatewayWafIsolationExecutor>());
+    private static (IIsolationRepository Repository, IGatewaySubnetIsolationExecutor Gateway) GatewayDependencies() =>
+        (Substitute.For<IIsolationRepository>(), Substitute.For<IGatewaySubnetIsolationExecutor>());
 
-    private static InventoryLookup WafInventory(params string[] additionalGateways)
+    private static InventoryLookup GatewayInventory(params string[] additionalGateways)
     {
         const string appService = "/subscriptions/11111111-1111-1111-1111-111111111111/resourcegroups/rg/providers/microsoft.web/sites/app";
         var now = DateTimeOffset.UtcNow;
-        string[] ids = [WafGatewayId, appService, .. additionalGateways];
+        string[] ids = [GatewayId, appService, .. additionalGateways];
         return new(Guid.NewGuid(), now, ids.Select(id => new InventoryMapping(
-            Guid.NewGuid(), WafIp, WafHostname, id, "public-frontend", "inventory-test", now)).ToArray());
+            Guid.NewGuid(), GatewayIp, GatewayHostname, id, "public-frontend", "inventory-test", now)).ToArray());
     }
 
-    private static Dictionary<string, object?> WafPreviewArguments(string target, string? hostname)
-    {
-        var arguments = new Dictionary<string, object?>
+    private static Dictionary<string, object?> GatewayPreviewArguments(string target) =>
+        new()
         {
-            ["action"] = "preview", ["target"] = target, ["ticket"] = "INC-WAF-42"
+            ["action"] = "preview", ["target"] = target, ["ticket"] = "INC-GATEWAY-42"
         };
-        if (hostname is not null)
-        {
-            arguments["hostname"] = hostname;
-        }
 
-        return arguments;
-    }
-
-    private static async Task<CallToolResult> CallWafAsync(McpClient mcp, Dictionary<string, object?> arguments) =>
-        await mcp.CallToolAsync(IsolateCommand.GatewayWafToolName, arguments,
+    private static async Task<CallToolResult> CallGatewayAsync(McpClient mcp, Dictionary<string, object?> arguments) =>
+        await mcp.CallToolAsync(IsolateCommand.GatewayToolName, arguments,
             cancellationToken: TestContext.Current.CancellationToken);
 
     private static JsonElement ToolContent(CallToolResult result)
@@ -917,9 +925,9 @@ public sealed partial class HttpProtocolTests()
         string cloud = "AzurePublic",
         bool isolationEnabled = false,
         IIsolationService? isolationService = null,
-        string? gatewayWafPolicyId = null,
+        bool gatewayEnabled = false,
         IIsolationRepository? isolationRepository = null,
-        IGatewayWafIsolationExecutor? gatewayWafExecutor = null,
+        IGatewaySubnetIsolationExecutor? gatewayExecutor = null,
         IAzureAccessTokenProvider? armAccessTokenProvider = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -948,9 +956,9 @@ public sealed partial class HttpProtocolTests()
                 ["Isolation:ProtectedResourceIds:2"] =
                     "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/control/providers/Microsoft.Web/sites/app-control"
             });
-            if (gatewayWafPolicyId is not null)
+            if (gatewayEnabled)
             {
-                builder.Configuration["Isolation:GatewayWafPolicyIds:0"] = gatewayWafPolicyId;
+                builder.Configuration["Isolation:GatewayEnabled"] = "true";
             }
         }
         ServerHost.AddHttpServices(builder, new(null, readOnly));
@@ -965,9 +973,9 @@ public sealed partial class HttpProtocolTests()
                 builder.Services.AddSingleton(isolationRepository);
             }
 
-            if (gatewayWafExecutor is not null)
+            if (gatewayExecutor is not null)
             {
-                builder.Services.AddSingleton(gatewayWafExecutor);
+                builder.Services.AddSingleton(gatewayExecutor);
             }
 
             if (isolationService is null && isolationRepository is null)

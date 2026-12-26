@@ -145,19 +145,20 @@ public sealed class IsolationNotificationFactoryTests
     }
 
     [Fact]
-    public void GatewayNotificationNamesExactHostAndWafScope()
+    public void GatewayNotificationNamesDedicatedSubnetNsgScope()
     {
         var factory = CreateFactory(enabled: true, recipients: ["soc@example.cn"]);
         var notification = factory.TryCreate(Guid.NewGuid(), IsolationOperationStatus.Isolated,
             "203.0.113.10", "INC-42", "/subscriptions/test/resourceGroups/lab/providers/Microsoft.Network/applicationGateways/gw",
-            "WafRuleAbsent", "ARM verified the rule.", DateTimeOffset.UtcNow, ["Remove only the named WAF rule."],
-            targetResourceType: IsolationTargetType.ApplicationGateway, hostname: "target.example.test");
+            "OriginalNsg", "ARM verified the subnet NSG association.", DateTimeOffset.UtcNow,
+            ["Restore the original subnet NSG association."],
+            targetResourceType: IsolationTargetType.ApplicationGateway);
 
         Assert.NotNull(notification);
-        Assert.Contains("target.example.test", notification.Body, StringComparison.Ordinal);
-        Assert.Contains("WAF policy", notification.Body, StringComparison.Ordinal);
+        Assert.Contains("inbound deny-all NSG", notification.Body, StringComparison.Ordinal);
+        Assert.Contains("dedicated subnet", notification.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("publicNetworkAccess", notification.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain("NSG", notification.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("WAF policy", notification.Body, StringComparison.Ordinal);
     }
 
     private static IsolationNotificationFactory CreateFactory(

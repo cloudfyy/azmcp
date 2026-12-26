@@ -9,7 +9,7 @@ public sealed class IsolationOperationProcessor(
     IAppServiceIsolationExecutor executor,
     IVirtualMachineIsolationExecutor virtualMachineExecutor,
     ILogger<IsolationOperationProcessor> logger,
-    IGatewayWafIsolationExecutor? gatewayWaf = null) : IIsolationOperationProcessor
+    IGatewaySubnetIsolationExecutor? gatewaySubnet = null) : IIsolationOperationProcessor
 {
     private const string Disabled = "Disabled";
 
@@ -51,7 +51,7 @@ public sealed class IsolationOperationProcessor(
 
         if (operation.TargetResourceType == IsolationTargetType.ApplicationGateway)
         {
-            await ProcessGatewayWafAsync(operation, cancellationToken);
+            await ProcessGatewaySubnetAsync(operation, cancellationToken);
             return;
         }
 
@@ -198,23 +198,31 @@ public sealed class IsolationOperationProcessor(
             cancellationToken);
     }
 
-    private async Task ProcessGatewayWafAsync(IsolationOperation operation, CancellationToken cancellationToken)
+    private async Task ProcessGatewaySubnetAsync(IsolationOperation operation, CancellationToken cancellationToken)
     {
         const int maxReadbackAttempts = 21;
-        var outcome = "The exact WAF hostname block could not be verified; reconcile manually and do not repeat confirm.";
+        var outcome = "The Application Gateway subnet NSG replacement could not be verified; reconcile manually and do not repeat confirm.";
         var status = IsolationOperationStatus.ManualRequired;
         try
         {
             var planned = IsolationService.ReadGatewayBaseline(operation);
-            settings.EnsureGatewayWafPolicyAllowed(planned.PolicyId);
-            var adapter = gatewayWaf ?? throw new InvalidOperationException("The WAF isolation executor is unavailable.");
-            var current = await adapter.ReadAsync(planned.GatewayId, planned.Hostname, false, cancellationToken);
-            if (!MatchesBlock(current, planned))
+            settings.EnsureCanIsolate(planned.GatewayId);
+            settings.EnsureCanIsolate(planned.SubnetId);
+            settings.EnsureCanIsolate(planned.IsolationNetworkSecurityGroupId);
+            if (planned.ExistingNetworkSecurityGroupId is { } originalNsg)
             {
-                if (current != planned || operation.AttemptCount != 1)
+                settings.EnsureCanIsolate(originalNsg);
+            }
+
+            var adapter = gatewaySubnet
+                ?? throw new InvalidOperationException("The Application Gateway subnet isolation executor is unavailable.");
+            var isolated = await adapter.IsIsolatedAsync(planned, cancellationToken);
+            if (!isolated)
+            {
+                if (operation.AttemptCount != 1)
                 {
                     await CompleteAsync(operation, status,
-                        "WAF baseline drifted or this is a reclaimed operation; no write was attempted.", cancellationToken);
+                        "This is a reclaimed Application Gateway subnet operation; no write was replayed.", cancellationToken);
                     return;
                 }
 
@@ -251,10 +259,9 @@ public sealed class IsolationOperationProcessor(
                 {
                     try
                     {
-                        current = await adapter.ReadAsync(planned.GatewayId, planned.Hostname, false, verifyToken);
-                        if (current.IsBlocked)
+                        isolated = await adapter.IsIsolatedAsync(planned, verifyToken);
+                        if (isolated)
                         {
-                            // A present block with a changed baseline is drift, not pending propagation.
                             break;
                         }
                     }
@@ -271,25 +278,20 @@ public sealed class IsolationOperationProcessor(
                 }
             }
 
-            if (MatchesBlock(current, planned))
+            if (isolated)
             {
                 status = IsolationOperationStatus.Isolated;
-                outcome = "ARM verified the exact enabled WAF hostname block. Data-plane access and unaffected applications require independent verification.";
+                outcome = "ARM verified the operation-specific inbound deny-all NSG on the dedicated Application Gateway subnet. New data-plane connections require independent verification.";
             }
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            logger.LogWarning("WAF isolation requires reconciliation. OperationId={OperationId} Error={Error}",
+            logger.LogWarning("Application Gateway subnet isolation requires reconciliation. OperationId={OperationId} Error={Error}",
                 operation.OperationId, SafeError(exception));
         }
 
         await CompleteAsync(operation, status, outcome, cancellationToken);
     }
-
-    private static bool MatchesBlock(GatewayWafBaseline current, GatewayWafBaseline planned) =>
-        current.IsBlocked && current.GatewayId == planned.GatewayId && current.PolicyId == planned.PolicyId
-        && current.Hostname == planned.Hostname && current.RuleName == planned.RuleName
-        && current.Priority == planned.Priority && current.PolicyContentHash == planned.PolicyContentHash;
 
     private static string FailureStatus(IsolationOperation operation) =>
         operation.TargetResourceType == IsolationTargetType.ApplicationGateway && operation.VerifyingAt is not null

@@ -7,6 +7,7 @@ grants no access by itself; a separate role assignment grants access to the isol
 | --- | --- | --- |
 | App Service / Function App | `Azmcp App Service Isolation Operator` | `Azmcp App Service Isolation Operator (Test)` |
 | Virtual Machine | `Azmcp VM Isolation Operator` | `Azmcp VM Isolation Operator (Test)` |
+| Application Gateway v2 dedicated subnet | `Azmcp Application Gateway Isolation Operator` | `Azmcp Application Gateway Isolation Operator (Test)` |
 
 Role names must be unique within an Entra tenant. The test suffix permits both roles to coexist;
 choose another unique name when deploying additional copies. The names describe the resource type
@@ -33,6 +34,13 @@ Azure accepts NIC NSG association changes through a full conditional NIC PUT and
 existing subnet reference. The role intentionally omits NSG delete;
 manual rollback requires a separate approved operator with that permission. Assign the App Service
 role for Web App/Function App operations and the VM role for VM operations.
+
+The Application Gateway role contains gateway/public-IP/VNet/subnet/NSG reads, subnet write and
+join, NSG write and join, resource-group read, and lock read. It intentionally omits Application
+Gateway write, WAF Policy write, VNet write, and NSG delete. Azure RBAC cannot limit subnet write
+to the NSG association property; the executor therefore reconstructs only an allow-listed subnet
+shape, hashes all non-NSG writable fields, and sends a fresh exact ETag. Assign this role only to
+workers approved for the dedicated-subnet gateway capability.
 
 `assignableScopes` is intentionally derived from the deployment scope
 (`managementGroup().id` or `subscription().id`) rather than exposed as a free-form parameter. This
@@ -79,6 +87,7 @@ $RoleOutputs = az deployment mg show `
   --query 'properties.outputs' --output json | ConvertFrom-Json
 $AppServiceRoleDefinitionId = $RoleOutputs.appServiceRoleDefinitionId.value
 $VmRoleDefinitionId = $RoleOutputs.vmRoleDefinitionId.value
+$ApplicationGatewayRoleDefinitionId = $RoleOutputs.applicationGatewayRoleDefinitionId.value
 ```
 
 The App Service role retains its existing deterministic role ID and is narrowed to App Service
@@ -93,6 +102,7 @@ Review each role assignment separately:
 $RoleAssignments = @(
   @{ Name = 'app-service'; RoleDefinitionId = $AppServiceRoleDefinitionId }
   @{ Name = 'vm'; RoleDefinitionId = $VmRoleDefinitionId }
+  @{ Name = 'application-gateway'; RoleDefinitionId = $ApplicationGatewayRoleDefinitionId }
 )
 # Remove the VM entry for App Service-only workers, or the App Service entry for VM-only workers.
 
@@ -161,6 +171,7 @@ $RoleOutputs = az deployment sub show `
   --query 'properties.outputs' --output json | ConvertFrom-Json
 $AppServiceRoleDefinitionId = $RoleOutputs.appServiceRoleDefinitionId.value
 $VmRoleDefinitionId = $RoleOutputs.vmRoleDefinitionId.value
+$ApplicationGatewayRoleDefinitionId = $RoleOutputs.applicationGatewayRoleDefinitionId.value
 ```
 
 Review each role assignment separately:
@@ -171,6 +182,7 @@ $env:AZMCP_ISOLATION_PRINCIPAL_ID = $IsolationWorkerPrincipalId
 $RoleAssignments = @(
   @{ Name = 'app-service'; RoleDefinitionId = $AppServiceRoleDefinitionId }
   @{ Name = 'vm'; RoleDefinitionId = $VmRoleDefinitionId }
+  @{ Name = 'application-gateway'; RoleDefinitionId = $ApplicationGatewayRoleDefinitionId }
 )
 # Remove the VM entry for App Service-only workers, or the App Service entry for VM-only workers.
 
@@ -205,7 +217,7 @@ assignment:
 ```powershell
 # Production: $Scope = "/providers/Microsoft.Management/managementGroups/$ManagementGroupId"
 # Test:       $Scope = "/subscriptions/$TestSubscriptionId"
-foreach ($RoleDefinitionId in @($AppServiceRoleDefinitionId, $VmRoleDefinitionId)) {
+foreach ($RoleDefinitionId in @($AppServiceRoleDefinitionId, $VmRoleDefinitionId, $ApplicationGatewayRoleDefinitionId)) {
   $RoleDefinitionGuid = ($RoleDefinitionId -split '/')[-1]
   az role definition list --scope $Scope --name $RoleDefinitionGuid `
     --query "[].{roleName:roleName,id:id,assignableScopes:assignableScopes,permissions:permissions}" `

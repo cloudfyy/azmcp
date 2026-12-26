@@ -130,6 +130,12 @@ param isolationEnabled bool = true
 @description('Run the PostgreSQL isolation worker inside App Service.')
 param isolationWorkerEnabled bool = true
 
+@description('Expose the unified Application Gateway dedicated-subnet NSG isolation tool.')
+param isolationGatewayEnabled bool = false
+
+@description('Pinned ARM API version for Application Gateway, subnet, and NSG operations.')
+param isolationGatewayArmApiVersion string = '2024-05-01'
+
 @description('Additional exact control-plane resource IDs that the isolate operation must reject.')
 param additionalProtectedResourceIds array = []
 
@@ -287,6 +293,8 @@ module controlApp './modules/control-app-service.bicep' = {
     postgresPrincipalName: postgresPrincipalName
     isolationEnabled: isolationEnabled
     isolationWorkerEnabled: isolationWorkerEnabled
+    isolationGatewayEnabled: isolationGatewayEnabled
+    isolationGatewayArmApiVersion: isolationGatewayArmApiVersion
     protectedResourceIds: concat(
       [
         postgresql.outputs.serverResourceId
